@@ -19,7 +19,7 @@
             --dawn-rose: #fb923c;
             --text-primary: #e2e8f0;
             --text-secondary: #94a3b8;
-            --text-muted: #64748b;
+            --text-muted: #8b98ad;
             --surface: rgba(255,255,255,0.03);
             --surface-hover: rgba(255,255,255,0.06);
             --border: rgba(255,255,255,0.08);
@@ -577,6 +577,10 @@
             .detail-grid { grid-template-columns: 1fr; }
             footer { padding: 2rem 1.5rem; }
         }
+        /* 1229.8 (decisions_log §943 A1 item 7; WCAG 1.4.10 reflow): the nav wraps on a narrow
+           screen instead of running off it (it overflowed a 320 px screen by 762 px). */
+        nav, .nav-links { flex-wrap: wrap; }
+        @media (max-width: 768px) { nav { row-gap: 0.75rem; } .nav-links { row-gap: 0.5rem; } }
     </style>
 </head>
 <body>

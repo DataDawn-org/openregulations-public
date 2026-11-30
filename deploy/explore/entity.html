@@ -19,7 +19,7 @@
             --dawn-rose: #fb923c;
             --text-primary: #e2e8f0;
             --text-secondary: #94a3b8;
-            --text-muted: #64748b;
+            --text-muted: #8b98ad;
             --surface: rgba(255,255,255,0.03);
             --surface-hover: rgba(255,255,255,0.06);
             --border: rgba(255,255,255,0.08);
@@ -207,6 +207,10 @@
             .section { padding: 1rem; }
             .stat-grid { grid-template-columns: repeat(2, 1fr); }
         }
+        /* 1229.8 (decisions_log §943 A1 item 7; WCAG 1.4.10 reflow): the nav wraps on a narrow
+           screen instead of running off it (it overflowed a 320 px screen by 762 px). */
+        nav, .nav-links { flex-wrap: wrap; }
+        @media (max-width: 768px) { nav { row-gap: 0.75rem; } .nav-links { row-gap: 0.5rem; } }
     </style>
 </head>
 <body>
@@ -670,7 +674,6 @@
                             <div class="section-title-wrap">
                                 <div class="section-title">Revolving Door</div>
                                 <div class="section-subtitle">${formatNumber(revdoor.length)} lobbyists with prior government positions</div>
-                                <div class="section-subtitle dd-correction">Correction under way: a loading error counted some lobbying filings' rows more than once, so totals and row counts here are overstated. LDA.gov's own filing pages show the correct figures. This note comes off when the fix is complete.</div>
                                 <div class="section-subtitle muted" style="font-size:0.85em;opacity:0.75;">Self-declared covered positions (LD-1); absence is not evidence of no government service.</div>
                             </div>
                             <a class="section-link" href="/explore/lobbying.html?q=${encodeURIComponent(q)}&tab=revdoor">View all &rarr;</a>

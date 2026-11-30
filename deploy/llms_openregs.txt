@@ -94,7 +94,7 @@ Key columns: `bioguide_id` (PK), `full_name`, `party`, `state`, `chamber`, `is_c
 
 `bioguide_id` is the universal key linking to: stock_trades, legislation (sponsor), crec_speakers, member_votes, committee_memberships, lobbying
 
-### stock_trades (65K rows)
+### stock_trades (66K rows)
 Congressional stock trading disclosures (PTR transactions).
 
 Key columns: `bioguide_id`, `member_name`, `chamber`, `transaction_date`, `ticker`, `asset_description`, `transaction_type` (Purchase/Sale/etc.), `amount_range`

@@ -38,7 +38,7 @@
   }
   .stat-card .asof {
     font-size: 0.72rem;
-    color: #8a8a8a;
+    color: #666;
     margin-top: 0.2rem;
     font-variant-numeric: tabular-nums;
   }
@@ -137,9 +137,9 @@
 {% for db in databases %}
 <div class="db-section">
   {% if db.name == "openregs" %}
-    <h2>Regulatory Data <small style="color:#999;font-weight:normal">(Federal Register + Regulations.gov)</small></h2>
+    <h2>Regulatory Data <small style="color:#666;font-weight:normal">(Federal Register + Regulations.gov)</small></h2>
   {% elif db.name == "aphis" %}
-    <h2>USDA Animal Welfare <small style="color:#999;font-weight:normal">(APHIS Inspections)</small></h2>
+    <h2>USDA Animal Welfare <small style="color:#666;font-weight:normal">(APHIS Inspections)</small></h2>
   {% else %}
     <h2>{{ db.name }}</h2>
   {% endif %}
