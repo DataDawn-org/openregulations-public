@@ -83,9 +83,20 @@ tags = ["credential", "hc-io"]
 [[rules]]
 id = "dd-hcio-api-key"
 description = "healthchecks.io API key (variable-name anchored); a value that is itself an UPPER_SNAKE key name passes"
-regex = '''(?i)(hc[._-]?io|healthchecks)[_a-z]*(api[_-]?key|key|token)[^A-Za-z0-9]{1,8}["']?([0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12}|[A-Za-z0-9_-]{20,48})["']?'''
+regex = '''(?i)(hc[._-]?io|healthchecks)[_a-z-]*(api[_-]?key|key|token)[^A-Za-z0-9]{1,8}["']?([0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12}|[A-Za-z0-9_-]{20,48})["']?'''
 secretGroup = 3
-keywords = ["hc.io", "hc_io", "healthchecks"]
+keywords = ["hc.io", "hc_io", "hcio", "hc-io", "healthchecks"]
+tags = ["credential", "hc-io"]
+[[rules.allowlists]]
+description = "a key name read as the value"
+regexes = ['''^[A-Z][A-Z0-9]*_[A-Z0-9_]*$''']
+
+[[rules]]
+id = "dd-hcio-api-key-unnamed"
+description = "an API key in an X-Api-Key header or an hc_api_key field (forms dd-hcio-api-key's name anchor doesn't reach); a value that is itself an UPPER_SNAKE key name passes"
+regex = '''(?i)(x-api-key|\bhc[_-]?api[_-]?key)["']?\s*[:=]\s*["']?([A-Za-z0-9_-]{20,48})["']?'''
+secretGroup = 2
+keywords = ["x-api-key", "hc_api", "hc-api", "hcapi"]
 tags = ["credential", "hc-io"]
 [[rules.allowlists]]
 description = "a key name read as the value"
