@@ -1,0 +1,103 @@
+{% import "_crumbs.html" as crumbs with context %}<!DOCTYPE html>
+<html lang="en">
+<head>
+    <title>{% block title %}{% endblock %}</title>
+    <link rel="stylesheet" href="{{ urls.static('app.css') }}?{{ app_css_hash }}">
+    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
+{% for url in extra_css_urls %}
+    <link rel="stylesheet" href="{{ url.url }}"{% if url.sri %} integrity="{{ url.sri }}" crossorigin="anonymous"{% endif %}>
+{% endfor %}
+{% for url in extra_js_urls %}
+    <script {% if url.module %}type="module" {% endif %}src="{{ url.url }}"{% if url.sri %} integrity="{{ url.sri }}" crossorigin="anonymous"{% endif %}></script>
+{% endfor %}
+{%- if alternate_url_json -%}
+    <link rel="alternate" type="application/json+datasette" href="{{ alternate_url_json }}">
+{%- endif -%}
+    {#- 1229.8 (decisions_log §943 A1 item 7: WCAG 2.1 AA aimed at voluntarily). This file is Datasette
+        0.65.5's own base.html with three changes: lang="en", the colour overrides and the labelling script below.
+        Re-copy it from the new default after any Datasette upgrade, then re-apply them (as with _footer.html). #}
+    <style>
+        /* WCAG 1.4.3 (4.5:1): Datasette's #007bff buttons read 3.98:1 and the SQL editor's #999 line numbers 2.85:1. */
+        form input[type=submit] { background-color: #0062cc; border-color: #0062cc; }
+        form button[type=button] { color: #0062cc; }
+        .CodeMirror .CodeMirror-linenumber { color: #666; }
+        /* WCAG 1.4.1: the breadcrumb links (home / database) sit in a line of text in the text's own colour;
+           an underline tells them apart (Datasette's header rule sets none). */
+        header .crumbs a:link, header .crumbs a:visited { text-decoration: underline; text-underline-offset: 0.15em; }
+    </style>
+    <script>
+    /* WCAG 1.3.1 and 4.1.2: Datasette's SQL box (and its editor's own input) and the table filters carry no label. */
+    (function () {
+        var NAMES = [["textarea#sql-editor", "SQL query"], [".CodeMirror textarea", "SQL query"],
+                     ["select[name^=_filter_column]", "Filter column"], ["select[name^=_filter_op]", "Filter operator"],
+                     ["input[name^=_filter_value]", "Filter value"]];
+        function label() {
+            NAMES.forEach(function (p) {
+                document.querySelectorAll(p[0]).forEach(function (el) {
+                    if (!el.getAttribute("aria-label") && !el.getAttribute("aria-labelledby")) el.setAttribute("aria-label", p[1]);
+                });
+            });
+        }
+        document.addEventListener("DOMContentLoaded", label);
+        window.addEventListener("load", function () { setTimeout(label, 0); });
+    })();
+    </script>
+{%- block extra_head %}{% endblock -%}
+</head>
+<body class="{% block body_class %}{% endblock %}">
+<div class="not-footer">
+<header><nav>{% block nav %}{% block crumbs %}{{ crumbs.nav(request=request) }}{% endblock %}
+    {% set links = menu_links() %}{% if links or show_logout %}
+    <details class="nav-menu">
+        <summary><svg aria-labelledby="nav-menu-svg-title" role="img"
+            fill="currentColor" stroke="currentColor" xmlns="http://www.w3.org/2000/svg"
+            viewBox="0 0 16 16" width="16" height="16">
+                <title id="nav-menu-svg-title">Menu</title>
+                <path fill-rule="evenodd" d="M1 2.75A.75.75 0 011.75 2h12.5a.75.75 0 110 1.5H1.75A.75.75 0 011 2.75zm0 5A.75.75 0 011.75 7h12.5a.75.75 0 110 1.5H1.75A.75.75 0 011 7.75zM1.75 12a.75.75 0 100 1.5h12.5a.75.75 0 100-1.5H1.75z"></path>
+        </svg></summary>
+        <div class="nav-menu-inner">
+            {% if links %}
+            <ul>
+                {% for link in links %}
+                <li><a href="{{ link.href }}">{{ link.label }}</a></li>
+                {% endfor %}
+            </ul>
+            {% endif %}
+            {% if show_logout %}
+            <form action="{{ urls.logout() }}" method="post">
+                <input type="hidden" name="csrftoken" value="{{ csrftoken() }}">
+                <button class="button-as-link">Log out</button>
+            </form>{% endif %}
+        </div>
+    </details>{% endif %}
+    {% if actor %}
+    <div class="actor">
+        <strong>{{ display_actor(actor) }}</strong>
+    </div>
+    {% endif %}
+{% endblock %}</nav></header>
+
+{% block messages %}
+{% if show_messages %}
+    {% for message, message_type in show_messages() %}
+        <p class="message-{% if message_type == 1 %}info{% elif message_type == 2 %}warning{% elif message_type == 3 %}error{% endif %}">{{ message }}</p>
+    {% endfor %}
+{% endif %}
+{% endblock %}
+
+<section class="content">
+{% block content %}
+{% endblock %}
+</section>
+</div>
+<footer class="ft">{% block footer %}{% include "_footer.html" %}{% endblock %}</footer>
+
+{% include "_close_open_menus.html" %}
+
+{% for body_script in body_scripts %}
+    <script{% if body_script.module %} type="module"{% endif %}>{{ body_script.script }}</script>
+{% endfor %}
+
+{% if select_templates %}<!-- Templates considered: {{ select_templates|join(", ") }} -->{% endif %}
+</body>
+</html>

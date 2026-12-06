@@ -1,6 +1,6 @@
 # comment_org_entities launch gate
 
-Ruling (maintainer, 2026-06-11): the ranking table ships ONLY on an affirmative GO
+The ranking table ships ONLY on an affirmative GO
 after human review of the pre-launch verification packet
 (`working-docs/commenter_curation/verification_packet/`). **Absence of a GO
 means HOLD** — the build drops/skips the table (explore page feature-detects →
