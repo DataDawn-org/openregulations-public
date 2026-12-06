@@ -425,7 +425,7 @@ Senate LDA filings (LD-1 registrations, LD-2 quarterly activity reports, LD-203 
 
 **For "lobbying spending" aggregations:** filter to LD-2 quarterly activity reports: `WHERE filing_type GLOB '[1234Q]*'`. To include LD-203 contribution reports (different semantic — individual lobbyist contribution disclosures), remove the filter.
 
-**Schema change 2026-05-22 (S-C1 fix):** Previously, `lobbying_filings` had `amount_reported` (COALESCE of income+expense) and `lobbying_activities` had `income_amount`/`expense_amount` columns that replicated the filing-level value across activity rows. SUMs against the activity table inflated by 2-3x. Both column sets were redesigned: amounts now live only on `lobbying_filings`, separated into `income_amount` and `expense_amount`. See decisions_log §64-65 and incident_log 2026-05-22.
+**Schema change 2026-05-22 (S-C1 fix):** Previously, `lobbying_filings` had `amount_reported` (COALESCE of income+expense) and `lobbying_activities` had `income_amount`/`expense_amount` columns that replicated the filing-level value across activity rows. SUMs against the activity table inflated by 2-3x. Both column sets were redesigned: amounts now live only on `lobbying_filings`, separated into `income_amount` and `expense_amount`.
 
 #### `lobbying_lobbyists` -- 4,376,087 rows
 

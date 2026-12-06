@@ -171,11 +171,11 @@ const SUPPRESSION_TEXT = {
     // grain note to reuse this string exactly, and a second wording here would fork them.
     not_posted: 'No longer posted on regulations.gov',
 };
-// ── Operator suppression notes (maintainer ruling 2026-09-25, decisions_log §167 punch-list 4) ────
+// ── Operator suppression notes ────
 // A reason of the form 'operator:<class>:<YYYY-MM-DD>' means DATADAWN withheld the text, not the
 // source. Every note must name DataDawn as the actor, the date, the class, and that the filing
 // remains on the public docket at the source, so it can never be read as the source-withdrawal
-// arm above. ⚠ DRAFT WORDING — maintainer edits these strings; 50_generate_dumps.py's grain note
+// arm above. ⚠ DRAFT WORDING — 50_generate_dumps.py's grain note
 // carries the same sentences per §145 and must be changed in the same commit (this file is the
 // source of truth, that one is the mirror).
 const OPERATOR_NOTE_DRAFT = {
