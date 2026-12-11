@@ -30,6 +30,8 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+USER_AGENT = "Mozilla/5.0 (compatible; DataDawn/1.0; +https://datadawn.org)"  # §419 A1's string; copied, no shared module holds it (relay datadawn blue #33)
+
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 CREC_DIR = PROJECT_DIR / "congressional_record"
 LOG_DIR = PROJECT_DIR / "logs"
@@ -72,7 +74,7 @@ def create_session():
         respect_retry_after_header=True,
     )
     session.mount("https://", HTTPAdapter(max_retries=retries, pool_maxsize=WORKERS + 2))
-    session.headers.update({"User-Agent": "OpenRegs/1.0 (crec metadata repair)"})
+    session.headers.update({"User-Agent": USER_AGENT})
     return session
 
 

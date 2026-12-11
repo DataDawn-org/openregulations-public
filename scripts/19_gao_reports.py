@@ -33,6 +33,8 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+USER_AGENT = "Mozilla/5.0 (compatible; DataDawn/1.0; +https://datadawn.org)"  # §419 A1's string; copied, no shared module holds it (relay datadawn blue #33)
+
 # === Configuration ===
 GOVINFO_API = "https://api.govinfo.gov"
 PROJECT_DIR = Path(__file__).resolve().parent.parent
@@ -91,7 +93,7 @@ def create_session(api_key):
         respect_retry_after_header=True,
     )
     session.mount("https://", HTTPAdapter(max_retries=retries, pool_maxsize=4))
-    session.headers.update({"User-Agent": "OpenRegs/1.0 (GAO reports)", "X-Api-Key": api_key})
+    session.headers.update({"User-Agent": USER_AGENT, "X-Api-Key": api_key})
     return session
 
 
