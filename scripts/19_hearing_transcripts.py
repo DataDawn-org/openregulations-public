@@ -7,7 +7,7 @@ Source: GovInfo CHRG collection (api.govinfo.gov)
   - Download MODS XML for structured metadata (committee, witnesses, dates)
   - Download HTML for full transcript text
 
-Output: hearings_raw/
+Output: /mnt/data/datadawn/openregs/hearings_raw/
   - metadata/*.json (package metadata)
   - mods/*.xml (MODS structured metadata)
   - text/*.html (full transcript text)
@@ -33,7 +33,9 @@ from urllib.parse import quote, unquote
 
 import requests
 
-BASE_DIR = Path(__file__).resolve().parent.parent
+USER_AGENT = "Mozilla/5.0 (compatible; DataDawn/1.0; +https://datadawn.org)"  # §419 A1's string; copied, no shared module holds it (relay datadawn blue #33)
+
+BASE_DIR = Path(__file__).resolve().parent.parent  # /mnt/data/datadawn/openregs
 HEARINGS_DIR = BASE_DIR / "hearings_raw"
 METADATA_DIR = HEARINGS_DIR / "metadata"
 MODS_DIR = HEARINGS_DIR / "mods"
@@ -56,7 +58,7 @@ def api_get(url, params=None):
         params = {}
     params["api_key"] = API_KEY
     time.sleep(RATE_LIMIT_DELAY)
-    resp = requests.get(url, params=params, timeout=60)
+    resp = requests.get(url, params=params, headers={"User-Agent": USER_AGENT}, timeout=60)
     resp.raise_for_status()
     return resp.json()
 
@@ -183,7 +185,7 @@ def download_package_data(packages, max_downloads=None):
             # Download MODS XML
             if not mods_file.exists():
                 mods_url = f"{API_BASE}/packages/{pid}/mods"
-                resp = requests.get(mods_url, params={"api_key": API_KEY}, timeout=60)
+                resp = requests.get(mods_url, params={"api_key": API_KEY}, headers={"User-Agent": USER_AGENT}, timeout=60)
                 if resp.status_code == 200:
                     mods_file.write_bytes(resp.content)
                 else:
@@ -193,7 +195,7 @@ def download_package_data(packages, max_downloads=None):
             # Download HTML text
             if not text_file.exists():
                 htm_url = f"https://www.govinfo.gov/content/pkg/{pid}/html/{pid}.htm"
-                resp = requests.get(htm_url, timeout=60)
+                resp = requests.get(htm_url, headers={"User-Agent": USER_AGENT}, timeout=60)
                 if resp.status_code == 200:
                     text_file.write_bytes(resp.content)
                 elif resp.status_code == 404:

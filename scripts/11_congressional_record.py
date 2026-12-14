@@ -21,6 +21,7 @@ Usage:
 import argparse
 import io
 import json
+import os
 import logging
 import re
 import sys
@@ -28,12 +29,14 @@ import time
 import xml.etree.ElementTree as ET
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime
+from datetime import datetime, date
 from pathlib import Path
 
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+
+USER_AGENT = "Mozilla/5.0 (compatible; DataDawn/1.0; +https://datadawn.org)"  # §419 A1's string; copied, no shared module holds it (relay datadawn blue #33)
 
 # === Configuration ===
 GOVINFO_BASE = "https://www.govinfo.gov"
@@ -93,7 +96,7 @@ def create_session():
         respect_retry_after_header=True,
     )
     session.mount("https://", HTTPAdapter(max_retries=retries, pool_maxsize=WORKERS + 2))
-    session.headers.update({"User-Agent": "OpenRegs/1.0 (congressional record project)"})
+    session.headers.update({"User-Agent": USER_AGENT})
     return session
 
 
@@ -107,8 +110,19 @@ def load_state():
 
 def save_state(state):
     """Save download progress state."""
-    with open(STATE_FILE, "w") as f:
+    # Atomic (queue #403): plain "w" truncates in place, so a crash mid-write
+    # leaves partial JSON and the unguarded json.load() above then raises on
+    # EVERY subsequent run -- the script dies, and per the pipeline contract a
+    # download-script failure logs without aborting, so this source silently
+    # stops updating. That is the decisions_log §23 staleness shape. tmp+replace
+    # matches the pattern already used by 03_regs_gov_comments and the 990
+    # backfills; this file was simply inconsistent with it.
+    _tmp = str(STATE_FILE) + ".tmp"
+    with open(_tmp, "w") as f:
         json.dump(state, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(_tmp, STATE_FILE)
 
 
 def discover_packages_from_sitemap(session, year):
@@ -180,6 +194,15 @@ def parse_mods_metadata(mods_xml):
             package["session"] = "1" if year % 2 == 1 else "2"
         except (ValueError, IndexError):
             pass
+
+    # Volume/issue live in the MODS extension (<volume>172</volume>,
+    # <issue>132</issue> -- verified on a live package). They were never
+    # extracted before #313, so every pre-fix parse JSON carries None; the
+    # build derives volume for those (year - 1854), issue stays MODS-only.
+    for field in ("volume", "issue"):
+        elem = root.find(f".//mods:{field}", ns)
+        if elem is not None and elem.text and elem.text.strip():
+            package[field] = elem.text.strip()
 
     # Per-granule metadata (relatedItem type="constituent")
     granules = []
@@ -383,6 +406,11 @@ def download_and_process_date(session, date_str, output_dir, package_id=None):
             "page_start": meta.get("page_start", ""),
             "page_end": meta.get("page_end", ""),
             "speakers": meta.get("speakers", []),
+            # cong_members carries the MODS congMember bioguide_ids; 05_build's speaker
+            # enrichment reads it to populate crec_speakers.bioguide_id. Silently dropped
+            # from this output dict ~2026-03-03 -> killed member-speech attribution
+            # Mar-Jun 2026 (build kept logging "940,741 linked", frozen). Restored 2026-06-22.
+            "cong_members": meta.get("cong_members", []),
             "bills": meta.get("bills", []),
             "citation": meta.get("citation", ""),
             "text": text,
@@ -397,8 +425,26 @@ def process_year(session, year, state):
     year_dir = OUTPUT_DIR / str(year)
     year_dir.mkdir(parents=True, exist_ok=True)
 
+    # CREC continues to back-publish session-day packages within the current
+    # year and (rarely) late corrections in the prior year. Skip at year-level
+    # only for immutable older years; for current/recent years always re-discover
+    # packages — the per-package completed_packages set still prevents
+    # re-downloading data we already have.
+    #
+    # Bug history: prior to 2026-05-02 the year-level skip fired for the current
+    # year as soon as the first run marked it complete, and every subsequent
+    # Saturday skipped GovInfo entirely. Year 2026 got marked complete on
+    # March 3 and CREC accumulated 60 days of staleness with zero pulled.
+    # Same root cause as the 2026-04-25 FR staleness incident — see
+    # bestpractices/incident_log.md.
+    today = date.today()
+    is_current_or_recent = (
+        year == today.year
+        or (year == today.year - 1 and today.month <= 2)
+    )
+
     year_str = str(year)
-    if year_str in state.get("completed_years", []):
+    if year_str in state.get("completed_years", []) and not is_current_or_recent:
         log.info(f"Year {year} already completed, skipping")
         return 0
 
@@ -545,6 +591,16 @@ def main():
     log.info(f"  Elapsed: {elapsed / 60:.1f} minutes")
     log.info(f"  Output: {OUTPUT_DIR}")
     log.info(f"{'=' * 60}")
+
+    # Acquisition counter (followup_queue #92, OBSERVE-ONLY). grand_total =
+    # Σ process_year() = pre-dedup granules pulled this run. CREC is SESSION-
+    # GATED (recess → legitimately low/zero); observe here is exactly the data
+    # needed to design its wave-2 staleness primitive. Never breaches.
+    try:
+        from acquisition_floor import record_acquisition
+        record_acquisition("congressional_record", grand_total, mode="observe")
+    except ImportError:
+        log.error("acquisition_floor module missing — #92 observe counter not recorded")
 
 
 if __name__ == "__main__":

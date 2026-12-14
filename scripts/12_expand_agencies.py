@@ -36,6 +36,8 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+USER_AGENT = "Mozilla/5.0 (compatible; DataDawn/1.0; +https://datadawn.org)"  # §419 A1's string; copied, no shared module holds it (relay datadawn blue #33)
+
 # === Configuration ===
 API_BASE = "https://api.regulations.gov/v4"
 PROJECT_DIR = Path(__file__).resolve().parent.parent
@@ -47,8 +49,8 @@ PROGRESS_FILE = LOG_DIR / "progress.txt"
 
 ALL_AGENCIES = ["DOT", "DOE", "HHS", "DOL", "DOI", "DHS", "DOJ", "ED", "HUD", "DOD"]
 PAGE_SIZE = 250
-MAX_PAGE = 20  # API hard limit: page[number] max is 20
-MAX_RESULTS = MAX_PAGE * PAGE_SIZE  # 5,000
+MAX_PAGE = 40  # API hard limit: page[number] max is 40 (measured 2026-06-30, was wrongly 20)
+MAX_RESULTS = MAX_PAGE * PAGE_SIZE  # 10,000
 MIN_INTERVAL = 3.6  # seconds between requests (1,000/hr)
 START_YEAR = 1994
 
@@ -103,6 +105,7 @@ rate = RateLimiter(MIN_INTERVAL)
 def create_session():
     s = requests.Session()
     s.headers["X-Api-Key"] = API_KEY
+    s.headers["User-Agent"] = USER_AGENT
     retry = Retry(
         total=3,
         backoff_factor=5,

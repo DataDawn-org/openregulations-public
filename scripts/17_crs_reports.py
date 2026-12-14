@@ -31,6 +31,8 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+USER_AGENT = "Mozilla/5.0 (compatible; DataDawn/1.0; +https://datadawn.org)"  # §419 A1's string; copied, no shared module holds it (relay datadawn blue #33)
+
 # === Configuration ===
 CONGRESS_API = "https://api.congress.gov/v3"
 PROJECT_DIR = Path(__file__).resolve().parent.parent
@@ -72,7 +74,7 @@ def create_session():
         respect_retry_after_header=True,
     )
     session.mount("https://", HTTPAdapter(max_retries=retries, pool_maxsize=4))
-    session.headers.update({"User-Agent": "OpenRegs/1.0 (CRS reports)"})
+    session.headers.update({"User-Agent": USER_AGENT})
     return session
 
 
@@ -89,7 +91,14 @@ def save_state(state):
 
 # === API Functions ===
 def fetch_report_list(session, since_dt=None, limit=None):
-    """Fetch list of all CRS report IDs from Congress.gov API."""
+    """Fetch list of all CRS report IDs from Congress.gov API.
+
+    Uses the API's server-side `fromDateTime` parameter to filter incrementally.
+    Without it the script would page through all ~14K reports and post-filter
+    client-side — for a week-old `since_dt` that's ~56 pages of work returning
+    ~50 matches, with a fair chance of hitting a urllib3 read timeout partway
+    through and exiting non-zero. See incident_log 2026-05-23.
+    """
     reports = []
     offset = 0
 
@@ -106,6 +115,10 @@ def fetch_report_list(session, since_dt=None, limit=None):
             "offset": offset,
             "format": "json",
         }
+        # Server-side filter — narrows the result set from ~14K to whatever
+        # actually changed since the last run.
+        if since_dt:
+            params["fromDateTime"] = since_dt
 
         resp = session.get(f"{CONGRESS_API}/crsreport", params=params, timeout=30)
         resp.raise_for_status()
@@ -119,7 +132,9 @@ def fetch_report_list(session, since_dt=None, limit=None):
             report_id = item.get("id")
             if not report_id:
                 continue
-            # Filter by update date if doing incremental
+            # Defensive client-side filter — fromDateTime should already have
+            # narrowed the response. Keep this as a belt-and-suspenders guard
+            # in case the API parameter ever stops behaving.
             if since_dt and item.get("updateDate", "") < since_dt:
                 continue
             reports.append({

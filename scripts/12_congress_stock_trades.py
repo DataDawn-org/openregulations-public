@@ -9,7 +9,9 @@ House PTR PDFs, and legacy third-party Senate data.
 Data sources:
   - Congress members: unitedstates/congress-legislators GitHub (no auth)
   - Senate trades: efdsearch.senate.gov (CSRF auth, official, preferred)
-  - Senate legacy: senate-stock-watcher-data GitHub (no auth, third-party backup)
+  - Senate legacy: senate-stock-watcher-data GitHub (no auth, third-party, no license). Not a government
+    source: fetched only when --senate is asked for, never in a full run, and the build never reads it
+    (relay datadawn orange #5 item 1 and #6 item 7; bestpractices/data_sourcing_policy.md)
   - House indexes: disclosures-clerk.house.gov XML (no auth)
   - House PTR PDFs: disclosures-clerk.house.gov PDFs (no auth, pdftotext required)
 
@@ -21,19 +23,21 @@ Output:
   stock_trades/house_ptrs/all_transactions.json
 
 Usage:
-    python3 12_congress_stock_trades.py                # full run (all phases)
+    python3 12_congress_stock_trades.py                # full run (every phase but the third-party aggregate)
     python3 12_congress_stock_trades.py --members      # just member data
     python3 12_congress_stock_trades.py --senate-efd   # official Senate eFD trades
     python3 12_congress_stock_trades.py --house-ptr    # House PTR PDF parsing
-    python3 12_congress_stock_trades.py --senate       # legacy third-party Senate aggregate
+    python3 12_congress_stock_trades.py --senate       # legacy third-party Senate aggregate (only when asked)
     python3 12_congress_stock_trades.py --house-index  # House FD/PTR XML indexes
 """
 
 import argparse
 import io
 import json
+import os
 import logging
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -41,7 +45,31 @@ import time
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
+from datetime import date, datetime
 from pathlib import Path
+
+USER_AGENT = "Mozilla/5.0 (compatible; DataDawn/1.0; +https://datadawn.org)"  # §419 A1's string; copied, no shared module holds it (relay datadawn blue #33)
+
+
+def _clamp_future_date(s):
+    """Blank transaction dates in the future — filer typos (e.g. a PTR keyed as
+    2026-12-26). Keeps the trade but drops the impossible date so it can't sort
+    to the top of a member's Trades tab as the 'most recent' trade; we blank it
+    rather than fabricate a real date. (member-hub data audit 2026-05-25 §D)
+    """
+    if not s:
+        return s
+    today = date.today()
+    for fmt in ("%Y-%m-%d", "%m/%d/%Y", "%m/%d/%y"):
+        try:
+            d = datetime.strptime(s.strip(), fmt).date()
+        except ValueError:
+            continue
+        if d > today:
+            log.warning(f"  Clamped future-dated trade date {s!r} -> blank (filer typo)")
+            return ""
+        return s
+    return s
 
 import requests
 from bs4 import BeautifulSoup
@@ -73,6 +101,11 @@ EFD_SEARCH_URL = f"{EFD_ROOT}/search/"
 EFD_REPORTS_URL = f"{EFD_ROOT}/search/report/data/"
 EFD_BATCH_SIZE = 100
 EFD_REPORT_TYPE_PTR = "[11]"  # Report type 11 = Periodic Transaction Report
+# Re-authentication cap (relay datadawn orange #9 item 1, decisions_log §551 A): at most 3 per run, backing off
+# 30 s, 60 s, 120 s, then give up. On 2026-10-24 a 403 on every search re-logged in 975 times in 4 minutes with no
+# delay, until RecursionError. Test: selftest_efd_reauth_cap.py.
+EFD_MAX_REAUTH = 3
+EFD_REAUTH_BACKOFF = (30, 60, 120)
 
 # Data sources — House PTR PDFs
 PTR_PDF_URL = "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/{year}/{doc_id}.pdf"
@@ -137,7 +170,7 @@ def create_session():
     session = requests.Session()
     retries = Retry(total=3, backoff_factor=2, status_forcelist=[500, 502, 503, 504])
     session.mount("https://", HTTPAdapter(max_retries=retries))
-    session.headers.update({"User-Agent": "OpenRegs/1.0 (congressional data project)"})
+    session.headers.update({"User-Agent": USER_AGENT})
     return session
 
 
@@ -256,22 +289,56 @@ def phase_members(session):
 # Phase: Senate eFD (official source, preferred)
 # ═══════════════════════════════════════════════════════════════════════════════
 
+class EFDGiveUp(RuntimeError):
+    """The eFD phase gives up this run: the site still answers 403 after EFD_MAX_REAUTH re-authentications, or more
+    than 20 report pages failed (relay datadawn blue #28 item 1). main() handles any other exception raised inside
+    the phase the same way: the phase stops, the other phases run, exit 1 at the end."""
+
+
+class EFDAgreementRefused(EFDGiveUp):
+    """The usage-agreement POST was refused (HTTP 4xx/5xx), so the session is not authenticated. A subclass of
+    EFDGiveUp, so the run handles it the same way: the eFD phase stops, the other phases run, exit 1 at the end
+    (relay datadawn orange #4 item 2, session 5117a9c2; test: selftest_efd_reauth_cap.py's agree403 leg)."""
+
+
+class EFDLandingRefused(EFDGiveUp):
+    """The eFD landing page answered HTTP 4xx/5xx, at the start or at a re-login, so the session cannot authenticate.
+    A subclass of EFDGiveUp, so the run handles it the same way: the eFD phase stops at once (the page is not asked
+    again this run), the House phases still run, exit 1 at the end. Before, the refusal raised an HTTPError main()
+    does not catch, and the House phases did not run (relay datadawn blue #27 item 2, measured by relay datadawn
+    orange #38; test: selftest_efd_block_paths.py's landing403, landing503 and search403 legs)."""
+
+
 class EFDSession:
     """Manages authenticated session with efdsearch.senate.gov."""
 
     def __init__(self):
         self.session = requests.Session()
         self.session.headers.update({
-            "User-Agent": "OpenRegs/1.0 (civic data project; https://regs.datadawn.org)"
+            "User-Agent": USER_AGENT
         })
         self.csrf_token = None
+        self.reauth_count = 0
+        self._authenticate()
+
+    def _reauthenticate(self, where):
+        """Re-authenticate after a 403, at most EFD_MAX_REAUTH times per run, with backoff; then raise EFDGiveUp."""
+        if self.reauth_count >= EFD_MAX_REAUTH:
+            raise EFDGiveUp(f"Senate eFD gave up: {where} still answers 403 after "
+                            f"{EFD_MAX_REAUTH} re-authentications")
+        delay = EFD_REAUTH_BACKOFF[self.reauth_count]
+        self.reauth_count += 1
+        log.warning(f"Session expired ({where}), re-authenticating "
+                    f"{self.reauth_count}/{EFD_MAX_REAUTH} after {delay} s...")
+        time.sleep(delay)
         self._authenticate()
 
     def _authenticate(self):
         """Accept the usage agreement and get CSRF token."""
         # Step 1: Get landing page
         r = self.session.get(EFD_LANDING_URL)
-        r.raise_for_status()
+        if r.status_code >= 400:
+            raise EFDLandingRefused(f"Senate eFD refused the landing page: HTTP {r.status_code}")
 
         # Step 2: Extract form CSRF token
         m = re.search(r'csrfmiddlewaretoken" value="([^"]+)', r.text)
@@ -279,8 +346,9 @@ class EFDSession:
             raise RuntimeError("Could not find CSRF token on landing page")
         form_csrf = m.group(1)
 
-        # Step 3: Accept agreement
-        self.session.post(
+        # Step 3: Accept agreement. Its answer is checked: the landing page alone can set the CSRF cookie that
+        # step 4 reads, so a refused agreement used to log "Authenticated" anyway.
+        agreed = self.session.post(
             EFD_LANDING_URL,
             data={
                 "csrfmiddlewaretoken": form_csrf,
@@ -288,6 +356,8 @@ class EFDSession:
             },
             headers={"Referer": EFD_LANDING_URL},
         )
+        if agreed.status_code >= 400:
+            raise EFDAgreementRefused(f"Senate eFD refused the usage agreement: HTTP {agreed.status_code}")
 
         # Step 4: Get cookie-based CSRF token for API calls
         self.csrf_token = self.session.cookies.get(
@@ -300,29 +370,28 @@ class EFDSession:
 
     def search_reports(self, start=0, length=EFD_BATCH_SIZE, start_date="01/01/2012 00:00:00"):
         """Search for PTR filings. Returns (total_count, list_of_reports)."""
-        r = self.session.post(
-            EFD_REPORTS_URL,
-            data={
-                "start": str(start),
-                "length": str(length),
-                "report_types": EFD_REPORT_TYPE_PTR,
-                "filer_types": "[]",
-                "submitted_start_date": start_date,
-                "submitted_end_date": "",
-                "candidate_state": "",
-                "senator_state": "",
-                "office_id": "",
-                "first_name": "",
-                "last_name": "",
-                "csrfmiddlewaretoken": self.csrf_token,
-            },
-            headers={"Referer": EFD_SEARCH_URL},
-        )
-
-        if r.status_code == 403:
-            log.warning("Session expired, re-authenticating...")
-            self._authenticate()
-            return self.search_reports(start, length, start_date)
+        while True:
+            r = self.session.post(
+                EFD_REPORTS_URL,
+                data={
+                    "start": str(start),
+                    "length": str(length),
+                    "report_types": EFD_REPORT_TYPE_PTR,
+                    "filer_types": "[]",
+                    "submitted_start_date": start_date,
+                    "submitted_end_date": "",
+                    "candidate_state": "",
+                    "senator_state": "",
+                    "office_id": "",
+                    "first_name": "",
+                    "last_name": "",
+                    "csrfmiddlewaretoken": self.csrf_token,
+                },
+                headers={"Referer": EFD_SEARCH_URL},
+            )
+            if r.status_code != 403:
+                break
+            self._reauthenticate("report search")
 
         r.raise_for_status()
         data = r.json()
@@ -334,8 +403,7 @@ class EFDSession:
 
         r = self.session.get(full_url)
         if r.status_code == 403 or r.url == EFD_LANDING_URL:
-            log.warning("Session expired during report fetch, re-authenticating...")
-            self._authenticate()
+            self._reauthenticate("report page")
             r = self.session.get(full_url)
 
         r.raise_for_status()
@@ -362,7 +430,7 @@ class EFDSession:
                     tx[h] = val
 
             transactions.append({
-                "transaction_date": tx.get("transaction date", ""),
+                "transaction_date": _clamp_future_date(tx.get("transaction date", "")),
                 "owner": tx.get("owner", ""),
                 "ticker": tx.get("ticker", ""),
                 "asset_name": tx.get("asset name", ""),
@@ -422,8 +490,19 @@ def _save_efd_state(state):
     """Save Senate eFD download state."""
     state_file = STOCK_DIR / "senate_efd" / "state.json"
     state_file.parent.mkdir(parents=True, exist_ok=True)
-    with open(state_file, "w") as f:
+    # Atomic (queue #403): plain "w" truncates in place, so a crash mid-write
+    # leaves partial JSON and the unguarded json.load() above then raises on
+    # EVERY subsequent run -- the script dies, and per the pipeline contract a
+    # download-script failure logs without aborting, so this source silently
+    # stops updating. That is the decisions_log §23 staleness shape. tmp+replace
+    # matches the pattern already used by 03_regs_gov_comments and the 990
+    # backfills; this file was simply inconsistent with it.
+    _tmp = str(state_file) + ".tmp"
+    with open(_tmp, "w") as f:
         json.dump(state, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(_tmp, state_file)
 
 
 def phase_senate_efd():
@@ -482,6 +561,7 @@ def phase_senate_efd():
     log.info(f"Downloading {len(pending)} reports ({len(completed)} already done)...")
 
     errors = 0
+    gave_up = None
     for i, report in enumerate(pending):
         if _shutdown:
             log.warning("Shutdown signal, saving state...")
@@ -511,11 +591,17 @@ def phase_senate_efd():
                 state["transactions"] = all_transactions
                 _save_efd_state(state)
 
+        except EFDGiveUp as e:
+            gave_up = e  # save what we have, then let main() report it
+            break
         except Exception as e:
             errors += 1
             log.warning(f"  Error on {report['report_id']}: {e}")
             if errors > 20:
                 log.error("Too many errors, stopping")
+                # The error cap ends the phase, so it is a give-up too: exit 1 at the end, where it used to exit 0
+                # (relay datadawn blue #28 item 1; test: selftest_efd_block_paths.py's pages500 leg).
+                gave_up = EFDGiveUp(f"Senate eFD gave up: {errors} report pages failed this run (last: {e})")
                 break
 
     # Final save
@@ -544,6 +630,9 @@ def phase_senate_efd():
     dates = [tx["transaction_date"] for tx in all_transactions if tx.get("transaction_date")]
     if dates:
         log.info(f"  Date range: {min(dates)} to {max(dates)}")
+
+    if gave_up is not None:
+        raise gave_up
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -671,7 +760,8 @@ def _download_pdf(doc_id, year, pdf_dir):
 
     url = PTR_PDF_URL.format(year=year, doc_id=doc_id)
     try:
-        urllib.request.urlretrieve(url, str(pdf_path))
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": USER_AGENT})) as resp, open(pdf_path, "wb") as fh:
+            fh.write(resp.read())
         if pdf_path.stat().st_size < 2000:
             pdf_path.unlink(missing_ok=True)
             return None
@@ -729,6 +819,28 @@ def _clean_text(s):
     """Remove null bytes and other PDF artifacts from text."""
     # Replace null bytes and control chars (except newline/tab)
     return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", s)
+
+
+def _is_comment_line(s):
+    """A transaction's Comments line ("Comments: ..." or the null-garbled "C : ..."): the filer's own words, kept as the
+    comment and NEVER part of the asset (an asset or ticker read out of a comment is the Torres 20034224 / Rouzer
+    20033759 defect; relay datadawn blue #9 item 2, decisions 145 and 146, decisions_log §1001)."""
+    cleaned = _clean_text(s)
+    return bool(re.match(r"^\s*(?:C\s+|Comments?\s*):\s", cleaned, re.IGNORECASE)) and not re.match(r"^\s*C\s+S\b", cleaned)
+
+
+def _extract_comment(s):
+    m = re.match(r"^\s*(?:C\s+|Comments?\s*):\s*(.*)$", _clean_text(s), re.IGNORECASE)
+    return m.group(1).strip() if m else ""
+
+
+def _extract_filing_status(s):
+    """The transaction's Filing Status ("New" / "Amended") from its metadata line, or "" when the line isn't one."""
+    cleaned = _clean_text(s)
+    m = re.search(r"(?:FILING|Filing|FILINg|FIlINg)\s*(?:STATUS|STATuS|Status|sTaTus)\s*:\s*([A-Za-z]+)", cleaned, re.IGNORECASE)
+    if not m:
+        m = re.match(r"^\s*F\s+S\s+:\s*([A-Za-z]+)", cleaned)
+    return m.group(1).capitalize() if m else ""
 
 
 def _is_metadata_line(s):
@@ -880,6 +992,15 @@ def _parse_transactions(text):
             first_date_pos = line.find(dates[0])
             asset_line = line[:first_date_pos].strip()
 
+        # Newer PTRs print a 10-digit transaction ID first (on amended transactions at least). Keep it, and take it off
+        # the asset line BEFORE the owner code, which it would otherwise hide (Carol Devine Miller 20033779:
+        # "2000134514 SP Pfizer" was served as owner Self; relay datadawn blue #9 item 2, decisions_log §1001).
+        transaction_id = ""
+        id_m = re.match(r"^(\d{10})\s+", asset_line)
+        if id_m:
+            transaction_id = id_m.group(1)
+            asset_line = asset_line[id_m.end():].strip()
+
         # Extract owner code from the beginning of asset_line
         owner = "Self"
         owner_m = re.match(r"^(SP|JT|DC)\s+", asset_line)
@@ -914,18 +1035,39 @@ def _parse_transactions(text):
         asset_continuation = []
         subholding = ""
         description = ""
+        filing_status = ""
+        comment = ""
+        # Which free-text field a plain line continues: after a Description or Comments line, plain lines until the
+        # block ends belong to THAT field, never to the asset (Rose 20035445: the correction's second line carried
+        # "(SMCWX)", which became the ticker; relay datadawn blue #9 item 2, decisions_log §1001).
+        in_field = ""
 
         while j < len(lines):
             next_line = lines[j]
             stripped = next_line.strip()
 
-            # Empty line = potential end of transaction block
+            # Empty line = potential end of transaction block. But when the asset fits on one line, pdftotext puts a
+            # blank line between the transaction and its own Filing Status / Subholding / Description / Comments lines,
+            # and ending the block there lost them (Taylor 20033918's Kroger, 20033916's AT&T, Home Depot, Kroger, P&G,
+            # Visa: no account). Metadata always follows its own transaction, so a blank line followed by a metadata
+            # or comment line continues this block.
             if not stripped:
-                j += 1
-                # Skip consecutive blank lines
-                while j < len(lines) and not lines[j].strip():
-                    j += 1
+                k = j + 1
+                while k < len(lines) and not lines[k].strip():
+                    k += 1
+                if k < len(lines) and (_is_metadata_line(lines[k]) or _is_comment_line(lines[k])) \
+                        and len(re.findall(date_re, lines[k])) < 2:
+                    j = k
+                    continue
+                j = k
                 break
+
+            # Comments line: the filer's words, kept as the comment, never the asset.
+            if _is_comment_line(next_line):
+                comment = _extract_comment(next_line)
+                in_field = "comment"
+                j += 1
+                continue
 
             # Column header repeated on new page — skip header block
             if re.match(r"\s*ID\s+Owner", stripped, re.IGNORECASE):
@@ -940,12 +1082,16 @@ def _parse_transactions(text):
 
             # Metadata lines — extract info but don't add to asset name
             if _is_metadata_line(next_line):
+                fs = _extract_filing_status(next_line)
+                if fs:
+                    filing_status = fs
                 sub = _extract_subholding(next_line)
                 if sub:
                     subholding = sub
                 desc = _extract_description(next_line)
                 if desc:
                     description = desc
+                in_field = "description" if desc else ""
                 j += 1
                 continue
 
@@ -992,6 +1138,16 @@ def _parse_transactions(text):
                     j += 1
                     continue
 
+            # A wrapped Description or Comments line continues that field, never the asset.
+            if in_field == "description":
+                description = (description + " " + stripped).strip()
+                j += 1
+                continue
+            if in_field == "comment":
+                comment = (comment + " " + stripped).strip()
+                j += 1
+                continue
+
             # Asset name continuation (e.g., "[ST]" on next line, or bond details)
             asset_continuation.append(stripped)
             j += 1
@@ -1025,12 +1181,15 @@ def _parse_transactions(text):
             "ticker": ticker,
             "asset_type": asset_type,
             "transaction_type": tx_type,
-            "transaction_date": dates[0],
+            "transaction_date": _clamp_future_date(dates[0]),
             "notification_date": dates[1],
             "amount": amount,
             "owner": owner,
             "subholding": subholding,
             "description": description,
+            "filing_status": filing_status,      # "New" / "Amended" as printed; "" when the PTR prints none
+            "transaction_id": transaction_id,    # the 10-digit ID where printed, else ""
+            "comment": comment,
             "filer_name": filer_name,
             "state_district": state_district,
         }
@@ -1054,8 +1213,19 @@ def _save_ptr_state(state):
     """Save House PTR state to disk."""
     state_file = STOCK_DIR / "house_ptrs" / "state.json"
     state_file.parent.mkdir(parents=True, exist_ok=True)
-    with open(state_file, "w") as f:
+    # Atomic (queue #403): plain "w" truncates in place, so a crash mid-write
+    # leaves partial JSON and the unguarded json.load() above then raises on
+    # EVERY subsequent run -- the script dies, and per the pipeline contract a
+    # download-script failure logs without aborting, so this source silently
+    # stops updating. That is the decisions_log §23 staleness shape. tmp+replace
+    # matches the pattern already used by 03_regs_gov_comments and the 990
+    # backfills; this file was simply inconsistent with it.
+    _tmp = str(state_file) + ".tmp"
+    with open(_tmp, "w") as f:
         json.dump(state, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(_tmp, state_file)
 
 
 def phase_house_ptr():
@@ -1259,7 +1429,7 @@ def phase_senate_legacy(session):
         trade = {
             "member_name": senator_name,
             "chamber": "Senate",
-            "transaction_date": tx.get("transaction_date", ""),
+            "transaction_date": _clamp_future_date(tx.get("transaction_date", "")),
             "ticker": ticker,
             "asset_description": tx.get("asset_description", ""),
             "asset_type": tx.get("asset_type", ""),
@@ -1292,6 +1462,84 @@ def phase_senate_legacy(session):
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
+# House PTR re-parse — the cached PDFs only, no download (relay datadawn blue #9 item 2: reprocess past filings)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+def phase_house_ptr_reparse():
+    """Re-parse, from its CACHED PDF, every House PTR that either has rows in all_transactions.json or is marked
+    completed in the PTR state (v2, purple da656677's C2: 663 completed PTRs had no stored rows and parse to 4,831
+    rows), and rewrite all_transactions.json. No request to any site. A document's filing metadata (member_name,
+    filing_date, source_url, state_district) comes from its existing rows, or, when it has none, from the House index
+    (_get_all_ptrs). A document whose cached PDF is missing, or which now parses to nothing, keeps its existing rows
+    unchanged (counted); one with no rows, no PDF or no index entry adds nothing (counted). The old file is kept as
+    all_transactions.pre-reparse-<UTC stamp>.json (rule 16). Self-gates on the openregs corpus lock (CLAUDE.md, corpus
+    write-lock): a one-shot that acquires, writes and releases in this one process.
+    Why: decisions 145 and 146 (decisions_log §1001): filing status, the transaction ID, the account and the
+    comment are kept, and no asset or ticker comes from a correction's or comment's wording."""
+    sys.path.insert(0, "/mnt/data/datadawn/tools")
+    from corpus_lock import gate as _corpus_gate
+    _corpus_gate("openregs", intent="12_congress_stock_trades.py --house-ptr-reparse (re-parse cached House PTR PDFs)")
+    pdf_dir = STOCK_DIR / "house_ptrs"
+    output_file = pdf_dir / "all_transactions.json"
+    with open(output_file) as f:
+        old = json.load(f)
+    by_doc = {}
+    for tx in old:
+        by_doc.setdefault(str(tx.get("doc_id", "")), []).append(tx)
+    new_rows, kept_missing, kept_empty, reparsed = [], 0, 0, 0
+    completed = set(_load_ptr_state().get("completed", []))
+    index = {str(p["doc_id"]): p for p in _get_all_ptrs()}
+    added_docs, skipped_no_meta = 0, 0
+    docs = list(by_doc) + sorted(str(d) for d in completed if str(d) not in by_doc)
+    for doc_id in docs:
+        rows = by_doc.get(doc_id, [])
+        pdf_path = pdf_dir / f"{doc_id}.pdf"
+        txs = _parse_transactions(_extract_text(pdf_path)) if doc_id and pdf_path.exists() else None
+        if not doc_id or not pdf_path.exists():
+            new_rows.extend(rows)
+            kept_missing += 1
+            continue
+        if not txs:
+            new_rows.extend(rows)
+            kept_empty += 1
+            continue
+        if rows:
+            meta = rows[0]
+        elif doc_id in index:
+            ip = index[doc_id]
+            meta = {"member_name": ip["member_name"] or f"{ip['first_name']} {ip['last_name']}".strip(),
+                    "filing_date": ip["filing_date"], "state_district": ip["state_district"],
+                    "source_url": PTR_PDF_URL.format(year=ip["year"], doc_id=doc_id)}
+            added_docs += 1
+        else:
+            skipped_no_meta += 1
+            continue
+        for tx in txs:
+            tx["member_name"] = meta.get("member_name", "")
+            tx["doc_id"] = doc_id
+            tx["filing_date"] = meta.get("filing_date", "")
+            tx["source_url"] = meta.get("source_url", "")
+            if not tx.get("state_district"):
+                tx["state_district"] = meta.get("state_district", "")
+        new_rows.extend(txs)
+        reparsed += 1
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    keep = pdf_dir / f"all_transactions.pre-reparse-{stamp}.json"
+    shutil.copy2(output_file, keep)
+    tmp = output_file.with_suffix(".json.tmp")
+    with open(tmp, "w") as f:
+        json.dump(new_rows, f, indent=2)
+    os.replace(tmp, output_file)
+    log.info(f"House PTR re-parse: {reparsed} documents re-parsed, {kept_missing} kept as they were (no cached PDF), "
+             f"{kept_empty} kept as they were (re-parse found no transaction), {added_docs} completed PTRs with no stored rows "
+             f"brought in, {skipped_no_meta} with no metadata skipped; rows {len(old):,} -> {len(new_rows):,}; "
+             f"the old file kept as {keep.name}")
+    return {"reparsed": reparsed, "kept_missing": kept_missing, "kept_empty": kept_empty, "added_docs": added_docs,
+            "skipped_no_meta": skipped_no_meta,
+            "rows_before": len(old), "rows_after": len(new_rows), "kept_as": keep.name}
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
 # Main — dispatch based on CLI flags
 # ═══════════════════════════════════════════════════════════════════════════════
 
@@ -1308,10 +1556,19 @@ def main():
     parser.add_argument("--house-ptr", action="store_true",
                         help="Download and parse House PTR PDFs only")
     parser.add_argument("--senate", action="store_true",
-                        help="Download legacy third-party Senate aggregate only")
+                        help="Download the legacy third-party Senate aggregate (not a government source; never "
+                             "part of a full run, and the build never reads it)")
+    parser.add_argument("--house-ptr-reparse", action="store_true",
+                        help="Re-parse every stored or completed House PTR from its cached PDF (no download; never part "
+                             "of a full run); takes the openregs corpus lock")
     args = parser.parse_args()
 
-    # If no flags, do everything in the correct order
+    if args.house_ptr_reparse:
+        phase_house_ptr_reparse()
+        return
+
+    # If no flags, do every government-source phase in the correct order. The third-party Senate aggregate is
+    # not one of them: it runs only when --senate is given (relay datadawn orange #6 item 7).
     do_all = not (args.members or args.senate_efd or args.house_index
                   or args.house_ptr or args.senate)
 
@@ -1322,47 +1579,63 @@ def main():
     log.info("Congressional Stock Trade Disclosures")
     log.info("=" * 60)
 
-    # Full run order: members -> senate-efd -> house-index -> house-ptr -> senate-legacy
+    # Full run order: members -> senate-efd -> house-index -> house-ptr (senate-legacy only with --senate)
     # Members first (used by eFD for name matching in build script).
     # House index before house-ptr (PTR parsing reads index files).
-    # Senate legacy last (backup source, lowest priority).
+    # Senate legacy last, and only when asked for: third-party, never in a full run.
+
+    # Any failure inside the eFD phase stops only that phase: the House and legacy phases still run, and the script
+    # exits 1 at the end so the weekly counts it as failed (relay datadawn orange #9 item 1; widened from EFDGiveUp to
+    # any exception by relay datadawn blue #28 item 1, test selftest_efd_block_paths.py). The ERROR line names what
+    # failed, so the weekly log says why just above its FAIL line.
+    efd_gave_up = None
 
     if do_all or args.members:
         phase_members(session)
         if _shutdown:
-            _report_elapsed(start_time)
+            _report_elapsed(start_time, efd_gave_up)
             return
 
     if do_all or args.senate_efd:
-        phase_senate_efd()
+        try:
+            phase_senate_efd()
+        except Exception as e:  # noqa: BLE001 -- isolates the whole eFD phase (relay datadawn blue #28 item 1)
+            efd_gave_up = e
+            why = str(e) if isinstance(e, EFDGiveUp) else f"Senate eFD failed: {type(e).__name__}: {e}"
+            log.error(f"{why}; Senate eFD phase stopped, the other phases continue, exit 1 at the end",
+                      exc_info=not isinstance(e, EFDGiveUp))
         if _shutdown:
-            _report_elapsed(start_time)
+            _report_elapsed(start_time, efd_gave_up)
             return
 
     if do_all or args.house_index:
         phase_house_index(session)
         if _shutdown:
-            _report_elapsed(start_time)
+            _report_elapsed(start_time, efd_gave_up)
             return
 
     if do_all or args.house_ptr:
         phase_house_ptr()
         if _shutdown:
-            _report_elapsed(start_time)
+            _report_elapsed(start_time, efd_gave_up)
             return
 
-    if do_all or args.senate:
+    if args.senate:
+        log.warning("Running the third-party Senate aggregate (--senate): not a government source; "
+                    "the build never reads stock_trades/senate_trades.json")
         phase_senate_legacy(session)
 
-    _report_elapsed(start_time)
+    _report_elapsed(start_time, efd_gave_up)
 
 
-def _report_elapsed(start_time):
+def _report_elapsed(start_time, efd_gave_up=None):
     elapsed = time.time() - start_time
     status = "Interrupted" if _shutdown else "Complete"
     log.info(f"\n{'=' * 60}")
     log.info(f"{status} in {elapsed:.0f} seconds")
     log.info(f"{'=' * 60}")
+    if efd_gave_up is not None:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

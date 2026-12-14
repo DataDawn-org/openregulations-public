@@ -14,7 +14,7 @@ import time
 import logging
 import signal
 from calendar import monthrange
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import requests
@@ -32,7 +32,7 @@ PROGRESS_FILE = LOG_DIR / "progress.txt"
 
 DEFAULT_AGENCIES = ["USDA", "EPA", "FDA", "FWS", "APHIS"]
 PAGE_SIZE = 250
-MAX_PAGE = 20  # API hard limit: page[number] max is 20
+MAX_PAGE = 40  # API hard limit: page[number] max is 40 (10,000 results; measured 2026-06-30, was wrongly 20)
 MIN_INTERVAL = 3.6  # seconds between requests (1000/hr)
 START_YEAR = 1994
 
@@ -103,6 +103,14 @@ def create_session():
     s.mount("https://", HTTPAdapter(max_retries=retry))
     return s
 
+# Pre-dedup acquisition counter (followup_queue #92). api_get is the SOLE record
+# fetcher in this script (called only inside paginate()), so summing each page's
+# records here = total dockets+documents pulled this run, BEFORE the build-step
+# INSERT-OR-REPLACE dedup. This is the quantity documents will ARM literal-zero
+# on (records pulled == 0 → regs.gov dark), so observe records exactly it — not
+# the dedup-confounded net-DB delta. Reset per process (fresh each run).
+_run_records = 0
+
 def api_get(session, endpoint, params):
     """Rate-limited GET with 429 handling."""
     rate.wait()
@@ -121,7 +129,10 @@ def api_get(session, endpoint, params):
         raise RuntimeError("API key rejected (403)")
 
     resp.raise_for_status()
-    return resp.json()
+    data = resp.json()
+    global _run_records
+    _run_records += len(data.get("data", []))
+    return data
 
 # === State ===
 def load_state():
@@ -205,6 +216,71 @@ def download_dockets(session, agency, state):
     return saved
 
 
+def refresh_recent_dockets(session, agency, days=120):
+    """Re-pull dockets whose lastModifiedDate is within the last N days.
+
+    Runs unconditionally — doesn't consult state["completed"] — so dockets
+    that get amended upstream are picked up without operator intervention.
+    Pairs with the import_dockets UPSERT (in 05_build_database.py) so the
+    re-pulled rows overwrite the stale last_modified on existing IDs.
+
+    Without this refresh, dockets froze in `state["completed"]` after the
+    first agency pull and never advanced past whatever last_modified was
+    captured then (see incident_log.md 2026-05-16). At ~5 dockets/day per
+    major agency, a 120-day window comfortably fits the 5000-record paginate
+    cap with headroom for subdivision if a busy agency catches up.
+    """
+    cutoff_start = (date.today() - timedelta(days=days)).strftime("%Y-%m-%d 00:00:00")
+    cutoff_end = date.today().strftime("%Y-%m-%d 23:59:59")
+    log.info(f"  [{agency}] Refresh window: dockets modified since {cutoff_start[:10]}")
+
+    out = DATA_DIR / "dockets" / agency / "_recent"
+    out.mkdir(parents=True, exist_ok=True)
+    # Wipe prior refresh window so stale page_*.json don't accumulate.
+    for old in out.glob("page_*.json"):
+        old.unlink()
+
+    saved = paginate(session, "dockets", {
+        "filter[agencyId]": agency,
+        "filter[lastModifiedDate][ge]": cutoff_start,
+        "filter[lastModifiedDate][le]": cutoff_end,
+        "sort": "-lastModifiedDate",
+    }, out)
+
+    if saved < 0:
+        # Overflow — subdivide by month within the window.
+        log.info(f"  [{agency}] Refresh window exceeds {MAX_PAGE * PAGE_SIZE:,} cap ({-saved} total); subdividing by month")
+        saved = 0
+        start_month = date.today().replace(day=1) - timedelta(days=days)
+        cursor = start_month.replace(day=1)
+        today = date.today()
+        while cursor <= today:
+            last_day = monthrange(cursor.year, cursor.month)[1]
+            m_start = cursor.strftime("%Y-%m-%d 00:00:00")
+            m_end = f"{cursor.year}-{cursor.month:02d}-{last_day:02d} 23:59:59"
+            m_dir = out / f"{cursor.year}_{cursor.month:02d}"
+            m_dir.mkdir(parents=True, exist_ok=True)
+            for old in m_dir.glob("page_*.json"):
+                old.unlink()
+            cnt = paginate(session, "dockets", {
+                "filter[agencyId]": agency,
+                "filter[lastModifiedDate][ge]": m_start,
+                "filter[lastModifiedDate][le]": m_end,
+                "sort": "-lastModifiedDate",
+            }, m_dir)
+            if cnt < 0:
+                log.warning(f"  [{agency}] {cursor.year}-{cursor.month:02d} exceeds {MAX_PAGE * PAGE_SIZE:,} cap; first {MAX_PAGE * PAGE_SIZE:,} saved")
+                cnt = MAX_PAGE * PAGE_SIZE
+            saved += cnt
+            # Advance one month
+            next_month = cursor.month + 1
+            next_year = cursor.year + (next_month - 1) // 12
+            cursor = date(next_year, ((next_month - 1) % 12) + 1, 1)
+
+    log.info(f"  [{agency}] Refresh: {saved} dockets pulled from last {days}d")
+    return saved
+
+
 def download_documents_range(session, agency, date_ge, date_le, output_dir):
     """Download documents for a date range, subdividing by month if needed."""
     params = {
@@ -251,6 +327,51 @@ def download_documents_range(session, agency, date_ge, date_le, output_dir):
     return total
 
 
+def refresh_recent_documents(session, agency, days=120):
+    """Re-pull documents posted in the last N days, bypassing completion cache.
+
+    Pairs with the import_documents UPSERT (in 05_build_database.py). Defaults
+    to month-subdivision (EPA + FDA exceed the 5K paginate cap at 120d, per
+    rate-limit modeling on 2026-05-16). USDA/FWS/APHIS fit easily but using
+    the same path keeps the code simple.
+    """
+    today = date.today()
+    log.info(f"  [{agency}] Refresh window: documents posted in last {days}d (month-subdivided)")
+    out_root = DATA_DIR / "documents" / agency / "_recent"
+    out_root.mkdir(parents=True, exist_ok=True)
+
+    saved = 0
+    # Walk back month-by-month from today; stop at the first month entirely outside the window.
+    cutoff = today - timedelta(days=days)
+    cursor = date(today.year, today.month, 1)
+    while cursor >= date(cutoff.year, cutoff.month, 1):
+        last_day = monthrange(cursor.year, cursor.month)[1]
+        m_start = f"{cursor.year}-{cursor.month:02d}-01"
+        m_end = f"{cursor.year}-{cursor.month:02d}-{last_day:02d}"
+        m_dir = out_root / f"{cursor.year}_{cursor.month:02d}"
+        m_dir.mkdir(parents=True, exist_ok=True)
+        for old in m_dir.glob("page_*.json"):
+            old.unlink()
+        cnt = paginate(session, "documents", {
+            "filter[agencyId]": agency,
+            "filter[postedDate][ge]": m_start,
+            "filter[postedDate][le]": m_end,
+            "sort": "-postedDate",
+        }, m_dir)
+        if cnt < 0:
+            log.warning(f"  [{agency}] {cursor.year}-{cursor.month:02d} exceeds 5K cap; first 5000 saved")
+            cnt = MAX_PAGE * PAGE_SIZE
+        saved += cnt
+        # Step back one month
+        if cursor.month == 1:
+            cursor = date(cursor.year - 1, 12, 1)
+        else:
+            cursor = date(cursor.year, cursor.month - 1, 1)
+
+    log.info(f"  [{agency}] Refresh: {saved} documents pulled from last {days}d")
+    return saved
+
+
 def download_documents(session, agency, state):
     """Download all documents for an agency, year by year."""
     log.info(f"  [{agency}] Downloading documents...")
@@ -287,6 +408,14 @@ def download_documents(session, agency, state):
 
 # === Main ===
 def main():
+    # Corpus write-lock seam gate (completeness spec §0.12, wave 1): delegated
+    # under monthly_update.sh's lock via CORPUS_LOCK_TOKEN_OPENREGS; standalone
+    # runs acquire (auto-release at exit); any other holder = hard stop.
+    import sys
+    sys.path.insert(0, "/mnt/data/datadawn/tools")
+    from corpus_lock import gate as _corpus_gate
+    _corpus_gate("openregs", intent="02_regs_gov_dockets_docs.py (regs.gov dockets/documents)")
+
     log.info("=" * 60)
     log.info("REGULATIONS.GOV DOCKETS & DOCUMENTS — Starting")
     log.info(f"Agencies: {', '.join(AGENCIES)}")
@@ -309,10 +438,25 @@ def main():
         log.info(f"{'='*40}")
         progress(f"Regs.gov Phase 2: starting {agency}")
 
+        # Always refresh recent dockets first (catches lastModifiedDate updates
+        # that the year-bucketed completed-cache below would otherwise miss).
+        try:
+            refresh_recent_dockets(session, agency)
+        except Exception as e:
+            log.error(f"[{agency}] Dockets refresh failed: {e}")
+
         try:
             download_dockets(session, agency, state)
         except Exception as e:
             log.error(f"[{agency}] Dockets failed: {e}")
+
+        # Always refresh recent documents first (catches late-posted documents
+        # that the year-bucketed completed-cache below would otherwise miss).
+        if not _shutdown:
+            try:
+                refresh_recent_documents(session, agency)
+            except Exception as e:
+                log.error(f"[{agency}] Documents refresh failed: {e}")
 
         if not _shutdown:
             try:
@@ -332,6 +476,26 @@ def main():
     log.info("=" * 60)
 
     progress(f"Regs.gov Phase 2: {status.upper()} — {state['total_dockets']} dockets, {state['total_documents']} documents, {rate.count} API calls")
+
+    # Acquisition counter (followup_queue #92, OBSERVE-ONLY). _run_records =
+    # pre-dedup dockets+documents pulled this run (accumulated in api_get, the
+    # sole fetcher). This IS the arm quantity — observe records exactly what
+    # documents will later arm literal-zero on, so the accrued history is usable
+    # at arm time, not a different signal.
+    # ARM-TIME GATE — do NOT arm on thin history: documents is MONTHLY, so few
+    # samples accrue before the arm temptation arrives, and regs.gov has FY-style
+    # lumpiness (a genuinely quiet month is plausible). "_run_records never 0 yet"
+    # over 2-3 months is NOT sufficient — that's the FR +638-then-0 trap with
+    # fewer samples. Require the accrued history to span enough months to have
+    # actually OBSERVED a low month, confirming 0 is impossible-when-healthy (the
+    # FR-zero resolution applied to documents), THEN flip to literal_zero.
+    # Skipped on _shutdown so history holds only complete runs.
+    if not _shutdown:
+        try:
+            from acquisition_floor import record_acquisition
+            record_acquisition("regs_dockets_docs", _run_records, mode="observe")
+        except ImportError:
+            log.error("acquisition_floor module missing — #92 observe counter not recorded")
 
 if __name__ == "__main__":
     main()

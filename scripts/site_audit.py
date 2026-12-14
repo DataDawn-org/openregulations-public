@@ -2,7 +2,7 @@
 """
 site_audit.py -- Weekly synthetic monitoring for DataDawn.
 
-Runs ~150 checks against the live user-facing surfaces (regs.datadawn.org,
+Runs ~290 checks against the live user-facing surfaces (regs.datadawn.org,
 data.datadawn.org, forms.datadawn.org, datadawn.org) and the databases
 behind them. Designed to catch:
 
@@ -10,6 +10,8 @@ behind them. Designed to catch:
   - Stale / missing FTS tables (the class of bug that hit on 2026-04-11)
   - Detail-page template regressions
   - Datasette health (both DBs attached, canned queries non-empty)
+  - Silent row-count collapse in ANY canned query (#305 floors sweep: every
+    query in deploy/metadata.json asserted against deploy/canned_query_floors.json)
   - Form viewer renders
   - TLS cert expiry (<14 days = warning, <7 days = critical)
   - Static files still served (llms.txt, robots.txt, openapi.json)
@@ -60,6 +62,15 @@ LOG_DIR = PROJECT_DIR / "logs"
 LOG_DIR.mkdir(parents=True, exist_ok=True)
 
 OPENREGS_DB = PROJECT_DIR / "openregs.db"
+# #305 floors sweep inputs: the canned-query census and its generated row-floor
+# sidecar (built by generate_canned_query_floors.py; ratchet-up-only).
+METADATA_JSON = PROJECT_DIR / "deploy" / "metadata.json"
+FLOORS_SIDECAR = PROJECT_DIR / "deploy" / "canned_query_floors.json"
+# Datasette's configured sql_time_limit_ms on the OpenRegs instance. A canned query
+# that crosses this errors on the live public page. The tripwire fires at 90% of it
+# so a precompute gets scheduled before the surface breaks (#305 residual 5).
+SQL_TIME_LIMIT_MS = 10_000
+LATENCY_TRIPWIRE_MS = 9_000
 # 990 DB lives in a sibling project; override with NINETY_DB env var if your layout differs.
 NINETY_DB = Path(os.environ.get("NINETY_DB",
                                 str(PROJECT_DIR.parent / "990project" / "990data_public.db")))
@@ -74,9 +85,21 @@ REQ_TIMEOUT = 15  # seconds per request
 FTS_TIMEOUT = 60  # longer timeout for COUNT(*) on large FTS tables (crec_fts has ~900K rows)
 DOMAIN_THROTTLE = 1.0  # min seconds between requests to same external domain
 
-# Status codes that indicate the server responded (not a broken link), even if it blocked us.
-# Regulations.gov returns 403 to automated requests — the link is valid for browser users.
-LINK_OK_CODES = {200, 201, 202, 203, 204, 301, 302, 303, 304, 307, 308, 401, 403}
+# Status codes that show the link is served. A refusal (401, 403, 429) is NOT one of them: it tells us nothing about the
+# link, and it means the source refused us (relay datadawn blue #34 item 1, queue 1726; decisions_log §419, §1050).
+# Until then 401 and 403 counted as OK, so regulations.gov's 403 (every sample of every weekly run, read in the
+# logs from 10-18 to 12-06) passed quietly.
+LINK_OK_CODES = {200, 201, 202, 203, 204, 301, 302, 303, 304, 307, 308}
+REFUSAL_CODES = {401, 403, 429}
+# Outside sites get DataDawn's declared crawler form (decisions_log §419 A1; relay datadawn blue #34 item 1, queue 1726); DataDawn's own sites keep USER_AGENT.
+EXTERNAL_USER_AGENT = "Mozilla/5.0 (compatible; DataDawn/1.0; +https://datadawn.org)"
+OWN_HOST_SUFFIX = "datadawn.org"
+# Form-render backlog thresholds (queue #399). Outside a monthly run the
+# renderer should be at parity, so any sustained backlog is a skipped Step 7.
+# WARN is set above a single save_interval so an in-flight render cannot red.
+RENDER_MISSING_WARN = 500
+RENDER_MISSING_CRIT = 5000
+
 TLS_WARN_DAYS = 14
 TLS_CRIT_DAYS = 7
 
@@ -92,7 +115,11 @@ OPENREGS_FTS = [
     "federal_register_fts", "dockets_fts", "documents_fts", "comments_fts",
     "cfr_fts", "crec_fts", "lobbying_fts", "spending_awards_fts",
     "legislation_fts", "fara_registrants_fts", "fara_foreign_principals_fts",
-    "fec_employer_fts", "hearings_fts", "crs_reports_fts",
+    # "fec_employer_fts" — INTENTIONALLY EMPTY as of 2026-07-11 (A7 ruling; 05_build
+    # skips its population). Re-add at Gate 2 when the rebuilt 09 ships its filtered
+    # (org-confirmed-only) population — §0 step 9 restore checklist,
+    # fec_reaggregate_rebuild_spec_2026-07-10.md.
+    "hearings_fts", "crs_reports_fts",
     "nominations_fts", "gao_reports_fts", "earmarks_fts",
 ]
 
@@ -118,6 +145,10 @@ NINETY_EXPLORE_PAGES = [
 
 # Canned queries to test, by Datasette DB. Each entry is (db_route, query_name, params).
 # Picking ones with no required params or stable test params to keep the check deterministic.
+# LEGACY LIST (#305): superseded by the floors sweep (check_canned_query_floors),
+# which covers ALL canned queries. While the sidecar's _meta.mode is "observe"
+# this list keeps gating unchanged; once mode flips to "gate" (maintainer-ratified)
+# check_canned_queries skips itself and this list should be deleted.
 CANNED_QUERIES = [
     # OpenRegs core search + activity queries
     ("openregs", "most_commented_dockets", {}),
@@ -204,12 +235,20 @@ class PoliteClient:
             time.sleep(wait)
         self._last_hit[host] = time.monotonic()
 
+    @staticmethod
+    def _agent(url: str, kwargs: dict):
+        """Outside hosts get EXTERNAL_USER_AGENT; DataDawn's own hosts keep the session's USER_AGENT."""
+        host = (urllib.parse.urlparse(url).hostname or "").lower()
+        if not (host == OWN_HOST_SUFFIX or host.endswith("." + OWN_HOST_SUFFIX)):
+            kwargs["headers"] = {**(kwargs.get("headers") or {}), "User-Agent": EXTERNAL_USER_AGENT}
+
     def request(self, method: str, url: str, **kwargs) -> tuple[int, str, int]:
         """Return (status_code, error_or_empty, elapsed_ms). 0 status_code means connection error."""
         if self.dry_run:
             return 200, "", 0
         kwargs.setdefault("timeout", REQ_TIMEOUT)
         kwargs.setdefault("allow_redirects", True)
+        self._agent(url, kwargs)
         for attempt in (1, 2):
             self._throttle(url)
             t0 = time.monotonic()
@@ -244,6 +283,7 @@ class PoliteClient:
         if self.dry_run:
             return 200, "", 0, b""
         kwargs.setdefault("timeout", REQ_TIMEOUT)
+        self._agent(url, kwargs)
         for attempt in (1, 2):
             self._throttle(url)
             t0 = time.monotonic()
@@ -275,6 +315,10 @@ class Audit:
         self.results: list[Result] = []
         self.started = dt.datetime.now()
         self.sample_size = QUICK_SAMPLE_SIZE if quick else SAMPLE_SIZE
+        try:
+            self.floors_sidecar = json.loads(FLOORS_SIDECAR.read_text())
+        except Exception:
+            self.floors_sidecar = None
 
     def record(self, category: str, name: str, passed: bool, severity: Severity,
                detail: str = "", elapsed_ms: int = 0):
@@ -294,9 +338,24 @@ class Audit:
             ("data.datadawn.org", NINETY_BASE + "/", Severity.CRITICAL),
             ("datadawn.org", WEBSITE_BASE + "/", Severity.CRITICAL),
         ]
+        # Retry on transient timeouts/502s once after 10s delay before declaring CRITICAL.
+        # Rationale: on 2026-04-19 09:00 the root / on regs.datadawn.org timed out briefly
+        # (slow index page during OpenRegs warmup competing with user traffic) but was fine
+        # 30s later — yet the audit fired a CRITICAL hc.io alert. One retry eliminates this
+        # class of false positive without hiding real outages (a real outage lasts >10s).
+        import time as _time
         for name, url, sev in targets:
             code, err, ms = self.client.head_or_get(url)
             passed = 200 <= code < 400
+            if not passed:
+                # Retry once with a 10s delay if first attempt timed out or returned 5xx
+                transient = (not code) or (500 <= code < 600)
+                if transient:
+                    _time.sleep(10)
+                    code2, err2, ms2 = self.client.head_or_get(url)
+                    if 200 <= code2 < 400:
+                        code, err, ms = code2, err2, ms + ms2
+                        passed = True
             detail = f"HTTP {code}" if code else err
             self.record("site_health", name, passed, sev, detail, ms)
 
@@ -363,8 +422,53 @@ class Audit:
             self.record("explore", f"990/{page}", passed, Severity.WARNING,
                         f"HTTP {code}" if code else err, ms)
 
-    # ---- Category 5: canned queries ----
+    # ---- Category 4b: datadawn.org human portal (added 2026-05-25) ----
+    def check_website_routes(self):
+        """Member hubs, interim surfaces, Deep Dive, walkthroughs — the search-first portal.
+        These are SPA shells (client-render from the APIs via _redirects rewrites), so a route
+        can resolve 200 while serving the wrong/empty shell. We assert 200 AND that the static
+        shell marker is in the served HTML, plus that the legacy member deep-link still 301s."""
+        log.info("== Website human portal ==")
+        page_targets = [
+            ("/member/B001288",    "member-hub",          "Member of Congress"),
+            # /nonprofits + /company graduated from the "Hub in development"
+            # placeholder to the browse.html finder (queue #73; flipped live
+            # between the 05-31 and 06-07 audit runs). The browse shell is a
+            # SPA — the type-specific content is JS-rendered — so the honest
+            # server-side assertion is the static shell title. Deeper render
+            # coverage belongs to the Playwright harnesses (queue #12a).
+            ("/nonprofits",        "browse-nonprofits",   "Browse — DataDawn"),
+            ("/company",           "browse-company",      "Browse — DataDawn"),
+            # /regulations has NOT graduated yet — this marker is still true.
+            # When it flips to a browse/finder page it will fail exactly like
+            # #73 did; update it the same way (verify live first).
+            ("/regulations",       "interim-regulations", "Hub in development"),
+            ("/deep-dive",         "deep-dive",           "Deep Dive"),
+            ("/walkthroughs",      "walkthroughs",        "Walkthroughs"),
+        ]
+        for path, name, marker in page_targets:
+            code, err, ms, body = self.client.get(WEBSITE_BASE + path)
+            text = body.decode("utf-8", "replace") if body else ""
+            passed = (200 <= code < 400) and (marker in text)
+            if not code:
+                detail = err
+            elif marker not in text:
+                detail = f"HTTP {code}, shell marker '{marker}' MISSING (route or content broke)"
+            else:
+                detail = f"HTTP {code}"
+            self.record("website", name, passed, Severity.WARNING, detail, ms)
+        # Legacy member deep-link must 301 to the new hub (applied 2026-05-25). Don't follow it.
+        code, err, ms = self.client.request(
+            "GET", OPENREGS_BASE + "/explore/member.html?id=B001288", allow_redirects=False)
+        self.record("website", "legacy-member-301", code == 301, Severity.WARNING,
+                    f"HTTP {code} (expect 301)" if code else err, ms)
+
+    # ---- Category 5: canned queries (legacy 16) ----
     def check_canned_queries(self):
+        mode = ((self.floors_sidecar or {}).get("_meta") or {}).get("mode", "observe")
+        if mode == "gate":
+            log.info("== Canned queries (legacy list absorbed by floors sweep, mode=gate; skipped) ==")
+            return
         log.info("== Canned queries ==")
         for db, qname, params in CANNED_QUERIES:
             qs = {"_shape": "array", "_size": "1", **params}
@@ -383,6 +487,138 @@ class Audit:
             except Exception as e:
                 self.record("canned", label, False, Severity.WARNING,
                             f"parse error: {e}", ms)
+
+    # ---- Category 5b: canned-query floors sweep (#305) ----
+    def check_canned_query_floors(self):
+        """Assert EVERY canned query in deploy/metadata.json against its generated
+        row-floor (deploy/canned_query_floors.json, built by
+        generate_canned_query_floors.py).
+
+        Per-class assertion:
+          STABLE   -- row count >= floor. Breach severity follows _meta.mode:
+                      "observe" = WARNING (log-only rollout), "gate" = CRITICAL.
+          VOLATILE -- date-windowed against 'now'; legitimately shrinks toward 0.
+                      Asserts HTTP-200 + array shape only, logs the count.
+          ERROR    -- errored at baseline (filed finding); WARNING while it
+                      still errors, INFO nudge to rebaseline once it recovers.
+
+        Completeness invariant (what stops the #21 gap regrowing): a metadata
+        query with no sidecar entry, or a sidecar entry no longer in metadata,
+        is a WARNING regardless of mode.
+        """
+        log.info("== Canned query floors (#305 sweep) ==")
+        sc = self.floors_sidecar
+        if sc is None:
+            # The sidecar ships with the repo; its absence means the floors
+            # system itself was destroyed -- that must be loud, not a downgrade.
+            self.record("floors", "_sidecar", False, Severity.CRITICAL,
+                        f"floors sidecar missing/unreadable: {FLOORS_SIDECAR}")
+            return
+        try:
+            metadata = json.loads(METADATA_JSON.read_text())
+        except Exception as e:
+            self.record("floors", "_metadata", False, Severity.CRITICAL,
+                        f"cannot read {METADATA_JSON}: {e}")
+            return
+
+        mode = (sc.get("_meta") or {}).get("mode", "observe")
+        breach_sev = Severity.CRITICAL if mode == "gate" else Severity.WARNING
+        entries = sc.get("queries", {})
+        meta_keys = [f"{db}/{name}"
+                     for db, dbm in metadata.get("databases", {}).items()
+                     for name in (dbm.get("queries") or {})]
+        self.record("floors", "_mode", True, Severity.INFO,
+                    f"mode={mode}: {len(meta_keys)} queries in metadata, {len(entries)} floored")
+
+        # Completeness invariant -- pure set math, runs even in --quick/--dry-run.
+        for key in meta_keys:
+            if key not in entries:
+                self.record("floors", key, False, Severity.WARNING,
+                            "UNFLOORED canned query -- run generate_canned_query_floors.py")
+        meta_key_set = set(meta_keys)
+        for key in entries:
+            if key not in meta_key_set:
+                self.record("floors", key, False, Severity.WARNING,
+                            "floored query no longer in metadata -- stale sidecar, regenerate")
+
+        if self.dry_run:
+            self.record("floors", "_sweep", True, Severity.INFO, "dry-run skipped")
+            return
+        sweep = [k for k in meta_keys if k in entries]
+        if self.quick:
+            sweep = sweep[:8]  # deterministic head; the Sunday cron runs the full set
+
+        for key in sweep:
+            e = entries[key]
+            db, qname = e["db"], e["name"]
+            params = e.get("params_used") or {}
+            cls, floor = e.get("class"), e.get("floor")
+            qs = {"_shape": "array", **params}
+            url = f"{OPENREGS_BASE}/{db}/{urllib.parse.quote(qname)}.json?{urllib.parse.urlencode(qs)}"
+            code, err, ms, body = self.client.get(url)
+            rows = None
+            if 200 <= code < 400 and body:
+                try:
+                    parsed = json.loads(body)
+                    rows = parsed if isinstance(parsed, list) else None
+                except Exception:
+                    rows = None
+            if rows is None:
+                if cls == "ERROR":
+                    self.record("floors", key, False, Severity.WARNING,
+                                f"still erroring since baseline (HTTP {code}) -- filed finding", ms)
+                else:
+                    self.record("floors", key, False, breach_sev,
+                                f"HTTP {code} {err or 'non-array JSON'} (class {cls})", ms)
+                continue
+            n = len(rows)
+            if cls == "VOLATILE":
+                # Volatile in COUNT, not in EXISTENCE. Both VOLATILE entries
+                # (openregs/open_for_comment, open_comments/explore_open_comments)
+                # carried an n>0 CRITICAL in the legacy CANNED_QUERIES list, and
+                # explore_open_comments is the query that actually caught #113 --
+                # the only real silent-collapse incident this sweep exists for.
+                # mode="gate" switches that legacy list off wholesale, so without
+                # this branch the flip would REMOVE the only assertion on the two
+                # queries with a proven catch. Count stays unasserted; existence
+                # gates at the same severity as a floor breach.
+                if n > 0:
+                    self.record("floors", key, True, Severity.INFO,
+                                f"{n} rows (volatile -- count unasserted, existence gated)", ms)
+                else:
+                    self.record("floors", key, False, breach_sev,
+                                "0 rows (volatile -- existence breach, #113 signature)"
+                                + (" [observe]" if mode != "gate" else ""), ms)
+            elif cls == "ERROR":
+                self.record("floors", key, True, Severity.INFO,
+                            f"recovered since baseline ({n} rows) -- rebaseline to set a floor", ms)
+            elif floor is None:
+                # A STABLE entry must carry a floor; a floorless pass would be
+                # false coverage, so surface it instead of skipping.
+                self.record("floors", key, False, Severity.WARNING,
+                            "STABLE entry has no floor -- regenerate sidecar", ms)
+            elif n < floor:
+                self.record("floors", key, False, breach_sev,
+                            f"{n} rows < floor {floor} (baseline {e.get('count_at_baseline')})"
+                            + (" [observe]" if mode != "gate" else ""), ms)
+            else:
+                self.record("floors", key, True, Severity.INFO,
+                            f"{n} rows >= floor {floor}", ms)
+
+            # Latency tripwire (#305 residual 5; maintainer's rule, 2026-07-20).
+            # Datasette kills at sql_time_limit_ms=10000; a canned query that
+            # crosses it errors on the LIVE PUBLIC page, and the rows-is-None
+            # branch above already reds that. This fires EARLIER, at 90% of the
+            # kill line, so the precompute is scheduled before the break -- the
+            # decision rule is "any single run over 9,000 ms promotes the
+            # precompute to the top of the queue", and a rule nobody is
+            # measuring is a rule that does not fire. WARNING, not CRITICAL:
+            # this is a leading indicator, not a broken surface.
+            if ms and ms > LATENCY_TRIPWIRE_MS:
+                self.record("floors", f"{key}#latency", False, Severity.WARNING,
+                            f"{ms} ms > {LATENCY_TRIPWIRE_MS} ms tripwire "
+                            f"({ms * 100 // SQL_TIME_LIMIT_MS}% of the {SQL_TIME_LIMIT_MS} ms kill line) "
+                            "-- promote precompute", ms)
 
     # ---- Category 6: FTS sanity (query LIVE VPS to catch stale deployment) ----
     def check_fts_sanity(self):
@@ -457,8 +693,28 @@ class Audit:
             oc.close()
 
     # ---- Category 8: external link sampling ----
+    def _external(self, name: str, url: str):
+        """One sampled outside link. A refusal is recorded as a failure, never a pass, and stops requests to that host
+        for the rest of the run (relay datadawn blue #34 item 1, queue 1726; decisions_log §1050: a refusal goes to the
+        agency through the owner, never round it). Severity stays WARNING, as for every outside link."""
+        host = urllib.parse.urlparse(url).netloc
+        if host in self._refused_hosts:
+            self.record("external", name, False, Severity.WARNING,
+                        f"not requested: {host} refused earlier in this run ({self._refused_hosts[host]})", 0)
+            return
+        code, err, ms = self.client.head_or_get(url)
+        if code in REFUSAL_CODES:
+            self._refused_hosts[host] = f"HTTP {code}"
+            self.record("external", name, False, Severity.WARNING,
+                        f"REFUSED HTTP {code}: {host} refused the request, so the link's state is unknown; "
+                        f"no more requests to {host} this run", ms)
+            return
+        self.record("external", name, code in LINK_OK_CODES, Severity.WARNING,
+                    f"HTTP {code}" if code else err, ms)
+
     def check_external_links(self):
         log.info("== External links (sampled) ==")
+        self._refused_hosts: dict[str, str] = {}
         try:
             oc = sqlite3.connect(f"file:{OPENREGS_DB}?mode=ro", uri=True)
         except Exception as e:
@@ -476,9 +732,7 @@ class Audit:
             for gid, crec_date in rows:
                 package_id = f"CREC-{crec_date}"
                 url = f"https://www.govinfo.gov/app/details/{package_id}/{gid}"
-                code, err, ms = self.client.head_or_get(url)
-                self.record("external", f"govinfo/{gid}", code in LINK_OK_CODES,
-                            Severity.WARNING, f"HTTP {code}" if code else err, ms)
+                self._external(f"govinfo/{gid}", url)
 
             # Federal Register
             rows = oc.execute(
@@ -488,9 +742,7 @@ class Audit:
             ).fetchall()
             for (dn,) in rows:
                 url = f"https://www.federalregister.gov/d/{dn}"
-                code, err, ms = self.client.head_or_get(url)
-                self.record("external", f"federalregister/{dn}", code in LINK_OK_CODES,
-                            Severity.WARNING, f"HTTP {code}" if code else err, ms)
+                self._external(f"federalregister/{dn}", url)
 
             # Regulations.gov documents
             rows = oc.execute(
@@ -500,10 +752,7 @@ class Audit:
             ).fetchall()
             for (doc_id,) in rows:
                 url = f"https://www.regulations.gov/document/{doc_id}"
-                code, err, ms = self.client.head_or_get(url)
-                self.record("external", f"regulations_document/{doc_id}",
-                            code in LINK_OK_CODES, Severity.WARNING,
-                            f"HTTP {code}" if code else err, ms)
+                self._external(f"regulations_document/{doc_id}", url)
 
             # Regulations.gov dockets
             rows = oc.execute(
@@ -512,10 +761,7 @@ class Audit:
             ).fetchall()
             for (dk,) in rows:
                 url = f"https://www.regulations.gov/docket/{dk}"
-                code, err, ms = self.client.head_or_get(url)
-                self.record("external", f"regulations_docket/{dk}",
-                            code in LINK_OK_CODES, Severity.WARNING,
-                            f"HTTP {code}" if code else err, ms)
+                self._external(f"regulations_docket/{dk}", url)
         finally:
             oc.close()
 
@@ -525,11 +771,11 @@ class Audit:
           1. Random sample across all batch years (WARNING). Catches sporadic
              render failures or R2 inconsistencies in the historical corpus.
           2. Targeted sample from the newest IRS batch year (CRITICAL).
-             Catches systematic gaps — e.g. a backfill where the newest IRS
-             batch is missing from R2 because the renderer fell behind. A
-             random 5-pick has ~1.8% chance of catching such a gap per audit;
-             a deterministic newest-batch probe catches it on the first run
-             after the renderer goes silent.
+             Catches systematic gaps — e.g. the 2026-05-17 incident where 19K
+             2026-batch forms (~0.36% of corpus) were missing from R2 because
+             the renderer was manual-only. A random 5-pick has ~1.8% chance
+             of catching that per audit; a deterministic newest-batch probe
+             catches it on the first run after the renderer goes silent.
         Object IDs are prefixed with the IRS batch year (first 4 chars).
         """
         log.info("== Form viewer ==")
@@ -626,6 +872,99 @@ class Audit:
                             f"check failed: {type(e).__name__}: {e}")
 
     # ---- Category 12: data freshness ----
+    def check_form_render_completeness(self):
+        """R2 form-render completeness (queue #399, added 2026-08-02).
+
+        WHY THIS EXISTS: the Aug-1 990 monthly aborted at update.sh:1719 before
+        Step 7 (`Render new forms to R2`), leaving 38,244 deployed 2026-batch
+        filings unrendered. The 2026-08-02 audit returned 274/274 / 0 critical
+        across that gap, because check_form_viewer samples ~5 random newest-batch
+        object_ids and ~12% absence makes a clean pick routine. A sampling probe
+        answers "is the renderer broken", never "did the last render finish".
+
+        This is the COMPLETENESS assertion, not an age proxy: it compares the
+        deployed corpus against the renderer's own state file, so it reds on the
+        real condition (filings served 404) rather than on a stale mtime that
+        might be legitimately old. Age is reported alongside as context only.
+
+        Cost ~15-40s (48MB state file + one prefix-scoped object_id query),
+        scoped to the newest batch year so it does not walk all 5.6M returns.
+        """
+        log.info("== Form-render completeness ==")
+        state_path = NINETY_DB.parent / "990_viewer" / "render_state.json"
+        if not state_path.exists():
+            self.record("renders", "render_state", False, Severity.WARNING,
+                        f"no render state at {state_path}")
+            return
+        try:
+            age_days = (dt.datetime.now()
+                        - dt.datetime.fromtimestamp(state_path.stat().st_mtime)).days
+            with open(state_path) as f:
+                done = set(json.load(f).get("completed", []))
+            nc = sqlite3.connect(f"file:{NINETY_DB}?mode=ro", uri=True)
+            newest = nc.execute(
+                "SELECT MAX(SUBSTR(object_id,1,4)) FROM returns "
+                "WHERE object_id IS NOT NULL").fetchone()[0]
+            rows = nc.execute(
+                "SELECT object_id FROM returns WHERE object_id LIKE ? || '%'",
+                (newest,)).fetchall()
+            nc.close()
+            missing_oids = [o for (o,) in rows if o not in done]
+            # RENDERABILITY CEILING (queue #399, item 6). Completion is defined
+            # against the deployed corpus, but a filing with no source XML can
+            # NEVER be rendered -- so a naive corpus-vs-state diff would pin this
+            # check CRITICAL forever the first time one appears, and a check that
+            # can't reach green gets ignored inside a month. That is the same
+            # failure this check exists to catch, arriving through the front door.
+            #
+            # So: the criterion IS the reachable ceiling. Anything with no source
+            # XML is excluded from the backlog and ENUMERATED in the detail, so an
+            # excluded filing is visible rather than silently forgiven.
+            #
+            # The scan runs ONLY when something looks missing -- at parity (the
+            # normal state, measured 0/353,532 on 2026-08-02) it costs nothing.
+            # Source-XML existence, computed WITHOUT importing the renderer:
+            # batch_render_upload pulls in render_990 + boto3, and an audit check
+            # must not inherit an unrelated import failure (it degrades this check
+            # to WARNING while looking like a real result). Layout is stable and
+            # trivial: XML_BASE/<batch-year>/**/<object_id>_public.xml.
+            unrenderable = 0
+            if missing_oids:
+                ybase = NINETY_DB.parent / newest
+                have_xml = set()
+                for dirpath, _, files in os.walk(ybase):
+                    for fn in files:
+                        if fn.endswith("_public.xml"):
+                            have_xml.add(fn[:-len("_public.xml")])
+                unrenderable = sum(1 for o in missing_oids if o not in have_xml)
+            missing = len(missing_oids) - unrenderable
+        except Exception as e:
+            self.record("renders", "render_state", False, Severity.WARNING,
+                        f"check failed: {e}")
+            return
+
+        excl = f"; {unrenderable:,} excluded (no source XML)" if unrenderable else ""
+        detail = (f"batch {newest}: {missing:,} of {len(rows):,} deployed filings "
+                  f"unrendered{excl}; state {age_days}d old")
+        # KNOWN FALSE-POSITIVE PATH — carried in the OUTPUT, not just in a comment,
+        # because the person who has to act on this red is reading the ping body,
+        # not this file. This check reads render_state.json, which can UNDERSTATE
+        # what R2 actually holds if a render run died mid-drain (queue #402: the
+        # drain loop did not checkpoint before 2026-08-02). In that case the
+        # filings ARE served and re-rendering tens of thousands of them is wasted
+        # work. Confirm against R2 before acting. A CRITICAL that fires spuriously
+        # and then resolves itself is how a check earns permanent dismissal.
+        if missing:
+            detail += ("  [before re-rendering: confirm a sample 404s on "
+                       "forms.datadawn.org — state can understate R2 after an "
+                       "interrupted run, see queue #402]")
+        if missing > RENDER_MISSING_CRIT:
+            self.record("renders", "form_render_backlog", False, Severity.CRITICAL, detail)
+        elif missing > RENDER_MISSING_WARN:
+            self.record("renders", "form_render_backlog", False, Severity.WARNING, detail)
+        else:
+            self.record("renders", "form_render_backlog", True, Severity.INFO, detail)
+
     def check_freshness(self):
         log.info("== Data freshness ==")
         # Federal Register (local DB; weekly rebuild on Saturday).
@@ -691,10 +1030,16 @@ class Audit:
             ("static_files", self.check_static_files),
             ("fts_sanity", self.check_fts_sanity),
             ("canned_queries", self.check_canned_queries),
+            ("canned_query_floors", self.check_canned_query_floors),
             ("explore_pages", self.check_explore_pages),
+            ("website_routes", self.check_website_routes),
             ("detail_pages", self.check_detail_pages),
             ("external_links", self.check_external_links),
             ("form_viewer", self.check_form_viewer),
+            # Completeness partner to form_viewer's sampling probe (queue #399):
+            # sampling answers "is the renderer broken", this answers "did the
+            # last render finish". The 08-01 gap passed the former for 13 days.
+            ("form_render_completeness", self.check_form_render_completeness),
             ("rest_apis", self.check_rest_apis),
             ("tls_expiry", self.check_tls_expiry),
             ("freshness", self.check_freshness),
@@ -745,11 +1090,33 @@ class Audit:
 
         summary = "\n".join(lines)
 
-        # Also write full JSON for later inspection
+        # Also write full JSON for later inspection.
+        #
+        # History retention (2026-07-20, maintainer): the archive is what makes latency
+        # trending possible at all. Before this, ONLY site_audit_latest.json existed
+        # and every run overwrote it -- so the series was permanently one deep, and a
+        # manual run destroyed the prior point (that is exactly how the 2026-07-19
+        # timings were lost during the #305 flip session). Each run now writes a
+        # timestamped archive; latest.json is a copy of the newest.
+        #
+        # --dry-run writes NOTHING: a smoke test that mutates the production record
+        # is not dry, and that mutation is what destroyed the 07-19 point.
+        if self.dry_run:
+            log.info("dry-run: JSON summary NOT written (archive + latest.json untouched)")
+            return summary, exit_code
+
         json_path = LOG_DIR / "site_audit_latest.json"
+        archive_dir = LOG_DIR / "site_audit_history"
         payload = {
             "started": self.started.isoformat(),
             "elapsed_seconds": elapsed,
+            # Series-interpretability flags (2026-07-20). --quick sweeps only the
+            # first 8 floors (deterministic head), so a quick run is NOT comparable
+            # to a full Sunday run; trending the archive without checking this would
+            # silently mix two different samples. floors_mode is recorded because a
+            # breach means different things in observe vs gate.
+            "quick": self.quick,
+            "floors_mode": ((self.floors_sidecar or {}).get("_meta") or {}).get("mode"),
             "total": total, "passed": passed,
             "critical": len(crits), "warnings": len(warns),
             "results": [
@@ -761,8 +1128,14 @@ class Audit:
                 for r in self.results
             ],
         }
+        blob = json.dumps(payload, indent=2)
         try:
-            json_path.write_text(json.dumps(payload, indent=2))
+            archive_dir.mkdir(exist_ok=True)
+            stamp = self.started.strftime("%Y%m%dT%H%M%S")
+            archive_path = archive_dir / f"site_audit_{stamp}.json"
+            archive_path.write_text(blob)
+            json_path.write_text(blob)
+            log.info(f"JSON summary: {archive_path.name} (+ site_audit_latest.json)")
         except Exception as e:
             log.warning(f"Could not write JSON summary: {e}")
 

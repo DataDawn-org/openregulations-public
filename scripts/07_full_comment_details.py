@@ -38,6 +38,8 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+USER_AGENT = "Mozilla/5.0 (compatible; DataDawn/1.0; +https://datadawn.org)"  # §419 A1's string; copied, no shared module holds it (relay datadawn blue #33)
+
 # === Configuration ===
 API_BASE = "https://api.regulations.gov/v4"
 PROJECT_DIR = Path(__file__).resolve().parent.parent
@@ -119,6 +121,7 @@ def get_session():
     if not hasattr(_thread_local, "session"):
         s = requests.Session()
         s.headers["X-Api-Key"] = API_KEY
+        s.headers["User-Agent"] = USER_AGENT
         retry = Retry(
             total=3,
             backoff_factor=10,
@@ -179,16 +182,15 @@ def load_state_downloaded():
     """Load the set of already-downloaded comment IDs from all batch files."""
     downloaded = set()
     # Read from batch files (source of truth) — handles both forward and reverse
-    for pattern in ["batch_*.json", "rev_*.json"]:
-        for bf in DETAILS_DIR.glob(pattern):
-            try:
-                data = json.loads(bf.read_text())
-                for rec in data:
-                    cid = rec.get("data", {}).get("id") or rec.get("id", "")
-                    if cid:
-                        downloaded.add(cid)
-            except (json.JSONDecodeError, OSError):
-                continue
+    for bf in DETAILS_DIR.glob("*.json"):   # ALL lane prefixes (batch_/rev_/<label>_) so every lane resumes seeing all
+        try:
+            data = json.loads(bf.read_text())
+            for rec in data:
+                cid = rec.get("data", {}).get("id") or rec.get("id", "")
+                if cid:
+                    downloaded.add(cid)
+        except (json.JSONDecodeError, OSError):
+            continue
     # Fall back to state file if no batch files exist
     if not downloaded and STATE_FILE.exists():
         data = json.loads(STATE_FILE.read_text())
@@ -216,6 +218,24 @@ def save_state(downloaded, failed_count):
 
 
 # === Collect comment IDs ===
+def collect_comment_ids_from_ids_file(path):
+    """Explicit comment-ID list (org-targeted backfill lane, 2026-07-17): one ID
+    per line, or JSONL rows carrying an 'id' field. Bypasses the DB/header scans —
+    the list may include comments whose headers we don't hold yet. Agency is
+    derived from the ID prefix; the third tuple slot is unused downstream."""
+    out, seen = [], set()
+    with open(path) as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            cid = json.loads(line).get("id") if line.startswith("{") else line
+            if cid and cid not in seen:
+                seen.add(cid)
+                out.append((cid, cid.split("-")[0], ""))
+    return out
+
+
 def collect_comment_ids_from_db(agencies=None, types=None, skip_anonymous=False):
     """Query the SQLite database for comment IDs, filtered by agency and/or submitter_type."""
     if not DB_PATH.exists():
@@ -433,6 +453,14 @@ def progress(msg):
 
 # === Main ===
 def main():
+    # Corpus write-lock seam gate (completeness spec §0.12, wave 1): delegated
+    # under monthly_update.sh's lock via CORPUS_LOCK_TOKEN_OPENREGS; standalone
+    # runs acquire (auto-release at exit); any other holder = hard stop.
+    import sys
+    sys.path.insert(0, "/mnt/data/datadawn/tools")
+    from corpus_lock import gate as _corpus_gate
+    _corpus_gate("openregs", intent="07_full_comment_details.py (comment_details)")
+
     parser = argparse.ArgumentParser(description="Download full comment details (parallel)")
     parser.add_argument("--agency", action="append", help="Agency to target (can repeat)")
     parser.add_argument("--types", action="append",
@@ -447,15 +475,45 @@ def main():
                         help="With --priority: which tiers to include (2=small-docket, 3=unique-title, 4=rest). Can repeat.")
     parser.add_argument("--api-key-2", action="store_true",
                         help="Use the second API key (regulations_gov_api_key_2)")
+    parser.add_argument("--api-key", type=int, metavar="N",
+                        help="Use regulations_gov_api_key_N (N=1 default, 2, 3, 4...) — dedicated campaign keys")
+    parser.add_argument("--interval", type=float,
+                        help="Seconds between requests (override MIN_INTERVAL; use ~3.6=1000/hr for continuous runs)")
     parser.add_argument("--reverse", action="store_true",
                         help="Fetch in reverse order (work from end of list)")
+    parser.add_argument("--ids-file", metavar="PATH",
+                        help="Fetch exactly the comment IDs in PATH (one per line, or JSONL with an "
+                             "'id' field). Bypasses DB/header scans; IDs need not have headers yet.")
+    parser.add_argument("--label", metavar="L",
+                        help="Batch-file prefix + state suffix for a concurrent lane (e.g. laneA). Distinct "
+                             "labels let multiple keys run at once with no file/state collision — including vs "
+                             "the monthly cron's default 'batch' prefix.")
     args = parser.parse_args()
 
-    # Switch API key if requested
-    if args.api_key_2:
-        global API_KEY
-        API_KEY = API_KEY_2
-        log.info(f"Using secondary API key")
+    # Per-lane state file (label) so concurrent lanes don't clobber the summary; canonical if no label.
+    # (Correctness resume reads the batch files, not this — this is the cosmetic summary.)
+    global STATE_FILE
+    if args.label:
+        STATE_FILE = LOG_DIR / f"full_comments_state_{args.label}.json"
+
+    # Resolve API key: general --api-key N selector; --api-key-2 kept as a back-compat alias
+    # (so the monthly `07 --api-key-2 --limit 5000` cron is unchanged).
+    global API_KEY
+    key_n = args.api_key if args.api_key else (2 if args.api_key_2 else 1)
+    if key_n == 1:
+        API_KEY = _config["regulations_gov_api_key"]
+    else:
+        _kname = f"regulations_gov_api_key_{key_n}"
+        if _kname not in _config:
+            log.error(f"config.json has no {_kname}")
+            sys.exit(1)
+        API_KEY = _config[_kname]
+    log.info(f"Using API key {key_n}")
+    # Continuous-run rate: --interval overrides MIN_INTERVAL. Use ~3.6 (1000/hr) to stay under
+    # the per-key cap without 429 thrash on a multi-week campaign.
+    if args.interval:
+        rate.interval = args.interval
+    log.info(f"Rate interval: {rate.interval}s (~{int(3600 / rate.interval)}/hr)")
 
     agencies = [a.upper() for a in args.agency] if args.agency else None
     types = [t.lower() for t in args.types] if args.types else None
@@ -480,7 +538,10 @@ def main():
     log.info(f"Already downloaded: {len(downloaded):,} comments")
 
     # Collect comment IDs
-    if args.priority:
+    if args.ids_file:
+        log.info(f"Loading explicit comment IDs from {args.ids_file}...")
+        all_comments = collect_comment_ids_from_ids_file(args.ids_file)
+    elif args.priority:
         tier_list = args.tier or None
         tier_label = f" (tiers {tier_list})" if tier_list else ""
         log.info(f"Collecting comment IDs in priority order{tier_label}...")
@@ -516,7 +577,7 @@ def main():
     DETAILS_DIR.mkdir(parents=True, exist_ok=True)
 
     # Tracking — use prefix to avoid file collisions between forward/reverse instances
-    batch_prefix = "rev" if args.reverse else "batch"
+    batch_prefix = args.label if args.label else ("rev" if args.reverse else "batch")
     batch = []
     batch_num = len(list(DETAILS_DIR.glob(f"{batch_prefix}_*.json")))
     fetched = 0

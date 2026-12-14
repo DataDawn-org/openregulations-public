@@ -2,12 +2,25 @@
   "_comment_purpose": "Single source of truth for critical-table classification used by openregs build + delta guards. validate_critical_tables (in scripts/05_build_database.py) uses the `floor` field; weekly_update.sh's snapshot_counts uses the `snapshot` field; weekly_update.sh's validate_delta uses the `growth` field. Adding a new critical table? Add it once here, not in three places.",
   "_comment_fields": {
     "floor": "Minimum row count below which the build aborts before deploy (validate_critical_tables raises SystemExit(5)). null = no absolute floor; tracked in delta/snapshot only.",
+    "bulk_only": "true = the table is created by the S4 bulk merge (import_bulk_comments) and does not exist when bulk_merge_enabled is off. floor_for() returns None for these when the merge is off, so they leave the critical list entirely rather than failing its fail-closed MISSING branch. `floor: null` CANNOT express this -- see the clause comment in floor_for(). A floor of 0 here means existence-only, which is intended for tables whose row count may legitimately be zero.",
     "growth": "'incremental' = monotonically grows over time; any drop > 0.1% beyond noise is fatal in the delta guard. 'rebuild' = wiped+repopulated each run (e.g., full eCFR pull, staging-DB import); 5% drop tolerated in delta guard.",
     "snapshot": "true = include in pre/post-build snapshot for delta reporting + delta guard. Tables outside snapshot still get floor coverage if floor is non-null.",
     "smoke": "true = include in post-deploy smoke test (prod row count vs local) in deploy.sh. Keep this small (~5 tables) since each = one HTTPS round-trip to prod. Mirror of 990project/criticality.json field.",
     "db": "Which Datasette database the table lives in. Defaults to 'openregs' if omitted. Set to 'lobbying' for tables in lobbying.db. Only consulted by the post-deploy smoke test to route the curl URL + local file path."
   },
+  "_undeclared_tables_note": "Genuine tables that EXIST in a built openregs.db and deliberately carry no entry in `tables`. Floor 7.8 (_bulk_floors) FAILS the build on any genuine main table in NEITHER `tables` NOR this list, so a new table cannot appear without a decision: give it a floor, or name it here with a reason in the commit. FTS5 shadow tables are excluded STRUCTURALLY by 7.8 (_fts, _fts_config/_data/_docsize/_idx/_content -- the same exclusion validate_dates already uses), NOT by being listed: of the 262 tables in a merged build 132 are FTS5 internals, and an allowlist carrying them would be 132 names of noise around the one that means something. Generated 2026-09-14 from the union of the real table sets of openregs_prev.db and the 2026-09-14 run-2 artifact: 262 tables -> 132 FTS5 internals + 130 genuine, of which 129 are in `tables` and 1 is here. THIS IS NOT A BLESSING -- moving a name from here into `tables` with a floor is the improvement. The separate gap is that only 68 of the 130 genuine tables carry a FLOOR (62 unfloored); see queue_inbox/2026-09-14_battery_is_not_a_completeness_check_194_unfloored.md.",
+  "_undeclared_tables": [],
+  "_floor_coverage_dependency_note": "\u23f3 DEPENDENCY, PUT HERE BECAUSE THIS IS WHERE THE CHANGE HAPPENS (maintainer 2026-09-14). RAISING FLOOR COVERAGE INVALIDATES P1's MODE RESTRICTION. 05_build_database.py::prev_backup_verdict accepts a DB as a rollback-copy source ONLY on build_completed_mode=='build', and refuses a 'validate-only' stamp. That refusal is a PROXY for a fact about this file: the terminal battery cannot certify completeness, because its single existence check covers 69 of 130 genuine tables (53%) as of 2026-09-14. If you move floors from null to a number here -- which is the improvement, and is wanted -- then --validate-only starts attesting something close to completeness and P1's refusal becomes a check doing exactly its job while being wrong. A queue item will NOT fire for someone editing this file, which is why the dependency lives in it. RE-OPEN prev_backup_verdict's mode branch when coverage moves; record = bestpractices/queue_inbox/2026-09-14_battery_is_not_a_completeness_check_62_unfloored.md.",
+  "_existence_only_note": "\u26a0 0 IS NOT null AND THE DIFFERENCE IS LOAD-BEARING (maintainer 2026-09-14). A floor of 0 means EXISTENCE-ONLY: floor_for returns 0, which is not None, so the table STAYS in the critical list and validate_critical_tables' MISSING branch -- fail-closed regardless of on_violation mode -- still aborts the build if it is absent. `floor: null` REMOVES the table from that list entirely, so absence goes undetected. The two are visually adjacent and semantically opposite, and collapsing them is the obvious six-month tidy-up. Every entry with floor==0 therefore ALSO carries \"existence_only\": true, and selftest_bulk_merge_flag.py asserts the biconditional -- floor==0 if and only if existence_only -- so a 0->null edit FAILS THE SUITE instead of silently disarming an existence check.",
   "tables": {
+    "agency_overview": {
+      "floor": 100,
+      "growth": "rebuild",
+      "snapshot": false,
+      "smoke": false,
+      "_floor_note": "Added 2026-09-14 (wrap). This was the ONE genuine table absent from `tables`, and the first disposition was to put it in `_undeclared_tables` so floor 7.8 would pass -- which is the allowlist-instead-of-fix move CLAUDE.md warns about, applied to my own check. Looked at properly: it is a 119-row per-agency overview aggregate, byte-identical in the 09-12 build and the 09-14 artifact, and it is READ BY FOUR SERVED FILES (1 under openregs/deploy, 3 in datadawn-website; 0 in MCP, 0 in the API server). A served table with consumers belongs in `tables` with a floor, not on an excuse list. Floor 100 against 119: the agency roster is slow-moving, so this catches a build that produced a near-empty overview without false-firing on normal agency churn. `_undeclared_tables` is now EMPTY, which is the stronger state -- 7.8 works the same and nothing is excused.",
+      "_floor_when_bulk_disabled_note": "None needed: this table is built regardless of the merge."
+    },
     "federal_register": {
       "floor": 900000,
       "growth": "incremental",
@@ -17,7 +30,7 @@
     "federal_register_agencies": {
       "floor": 1000000,
       "growth": "incremental",
-      "snapshot": false,
+      "snapshot": true,
       "smoke": true
     },
     "dockets": {
@@ -33,16 +46,57 @@
       "smoke": true
     },
     "comments": {
-      "floor": 9000000,
+      "floor": 20000000,
+      "floor_when_bulk_disabled": 9000000,
       "growth": "incremental",
       "snapshot": true,
-      "smoke": true
+      "smoke": true,
+      "_floor_note": "Raised 9,000,000 -> 20,000,000 in the commit that ships the S4 bulk merge (DESIGN_S4 \u00a77.6). Above the 10,370,475 API-only count on purpose: at the old floor, a build where the merge never ran was indistinguishable from a healthy one. The four new served tables get their own blocking floors at S6.",
+      "_floor_when_bulk_disabled_note": "Added 2026-09-12 (maintainer ruling) after the 09-12 weekly. `floor` above is correct ONLY in the state that produces ~25.9M rows; with the S4 merge off, `comments` is the 10,370,475-row API-only corpus and cannot clear it, so the build aborted twice over -- once at the merge, and again here had the merge merely been skipped. 05_build_database.py::validate_critical_tables picks BETWEEN these two by build_flags.json::bulk_merge_enabled, so the merge and the floor that judges it can never disagree. This is NOT a weakening: 9,000,000 is the same floor that guarded this table until 2026-09-07, and it is the correct one for an API-only corpus. The 20,000,000 floor keeps its full force the moment the flag goes on -- including its real purpose, catching a build where the merge silently did not happen."
     },
     "comment_details": {
       "floor": 220000,
       "growth": "incremental",
       "snapshot": true,
       "smoke": true
+    },
+    "comment_bodies": {
+      "floor": 20000000,
+      "growth": "rebuild",
+      "snapshot": false,
+      "smoke": false,
+      "bulk_only": true,
+      "_floor_note": "Added 2026-09-14; REASONING REPLACED TWICE the same day, and the second replacement is a DEMOTION. (1) First set to 20,000,000 against a measured 26,288,589 -- 76%, a round number through which a 20% silent shortfall would have passed. (2) Then justified as 'mirroring comments' bulk-on floor'. THAT WAS WRONG: comments' 20,000,000 has a SPECIFIC derivation -- it sits above the 10,370,475 API-only count so that a build where the merge never ran is distinguishable from a healthy one -- and that derivation does NOT transfer to this table, which does not exist at all when the merge is off (the MISSING branch covers that case). => THIS NUMBER IS AN ACKNOWLEDGED ARBITRARY BACKSTOP. It is kept, not removed, because it does cover a band nothing else does: the exact row count is floor 7.7's job (main == bulk, to the row) and a DRASTICALLY short staging corpus trips comments' own floor, but between roughly 12M and 20M staged rows comments clears 20M (it carries the 10.37M API corpus on top) while this table does not -- so this floor is the only detector in that band. What it CANNOT be is derived: the largest legitimate contraction is unbounded, since this table equals whatever the last 48 run staged. AND THERE IS NO INDEPENDENT INSTRUMENT TO REPLACE IT: checked 2026-09-14, 48_bulk_comments_staging.py computes staging_manifest.rows_in from its OWN second walk of the CSVs (a separate pass from the load, deliberately, so the two can be reconciled) and receives NO record count from regs.gov -- no totalElements, no declared count anywhere in 48 or bulk_import_common. So staging-vs-manifest catches a load bug and cannot catch a missing slice, and there is nothing better to point this floor at today."
+    },
+    "comment_texts": {
+      "floor": 0,
+      "existence_only": true,
+      "growth": "rebuild",
+      "snapshot": false,
+      "smoke": false,
+      "bulk_only": true,
+      "_floor_note": "Added 2026-09-14 at 10,000,000; LOWERED TO 0 (EXISTENCE-ONLY) the same day after review, and the lowering removes a false-positive surface without losing any detection. 10,000,000 against a measured 14,165,227 was 71%, a round number. Worse, it was UNSAFE IN THE OTHER DIRECTION: this table holds the DEDUPLICATED body layer, so its size is the distinct-content count, and a corpus with heavier duplication legitimately produces FEWER rows -- a 10M floor could abort an unattended Saturday on a correct corpus. The real checks are exact and already present: floor 7.7 (main == bulk, to the row) and 7.5a/7.5b (referential closure both directions, and n_comments summing to the contentful body count). 0 is not None, so floor_for keeps the table in the critical list and validate_critical_tables' MISSING branch -- fail-closed regardless of on_violation mode -- still fires if the merge did not create it. That existence half is the entire job of this entry."
+    },
+    "comment_body_clusters": {
+      "floor": 0,
+      "existence_only": true,
+      "growth": "rebuild",
+      "snapshot": false,
+      "smoke": false,
+      "bulk_only": true,
+      "_floor_note": "Added 2026-09-14 at 500,000; LOWERED TO 0 (EXISTENCE-ONLY) the same day, same reasoning as comment_texts: measured 818,653, but the cluster count is a function of how much duplication the corpus carries, so any absolute number is a guess about the data that can false-fire on a correct corpus. Row count is asserted exactly by floor 7.7. Existence is this entry's job."
+    },
+    "comment_collisions": {
+      "floor": 1,
+      "growth": "rebuild",
+      "snapshot": false,
+      "smoke": false,
+      "bulk_only": true,
+      "_floor_note": "Added 2026-09-14. Measured 346 on the run-2 artifact. Floor 1 -- existence plus NON-EMPTY -- is kept rather than lowered to 0: the row count is corpus-dependent (any higher number would assert something about the data), but a ZERO-collision merge over a 26.3M-row corpus would mean the classifier ran over nothing, which is worth refusing. Exact row count is floor 7.7's."
+    },
+    "comment_escalations": {
+      "absent": true,
+      "_absent_note": "ABSENCE CHECK, not a floor (relay datadawn purple #4 item A, a drafter call; decisions_log, the section citing that relay). This table holds raw as-filed payloads, an internal work queue that is not served, so the merge does not copy it; it stays in the staging snapshot, which is never served. validate_critical_tables refuses any build that contains it (PRESENT_BUT_MUST_BE_ABSENT). Floors 7.2 and 7.3 read bulk.comment_escalations. Was: floor 0, existence only, bulk_only (added 2026-09-14)."
     },
     "cfr_sections": {
       "floor": 100000,
@@ -71,13 +125,13 @@
     "legislation_subjects": {
       "floor": 2100000,
       "growth": "incremental",
-      "snapshot": false,
+      "snapshot": true,
       "smoke": true
     },
     "congress_members": {
       "floor": 12000,
       "growth": "incremental",
-      "snapshot": false,
+      "snapshot": true,
       "smoke": true
     },
     "committees": {
@@ -101,7 +155,7 @@
     "crec_bills": {
       "floor": 1100000,
       "growth": "incremental",
-      "snapshot": false,
+      "snapshot": true,
       "smoke": true
     },
     "stock_trades": {
@@ -109,6 +163,13 @@
       "growth": "incremental",
       "snapshot": true,
       "smoke": true
+    },
+    "stock_trades_superseded": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": false,
+      "smoke": false,
+      "_note": "Added 2026-11-21 by blue c9676ede (relays datadawn blue #9, #10; decisions 145 and 146, decisions_log \u00a71001): earlier versions of amended stock-trade disclosures, MOVED out of stock_trades at every build by link_stock_trade_amendments() (05_build_database.py), every column kept. Rebuilt each build from stock_trades' own sources, so growth 'rebuild'. No floor and snapshot false for its first weekly: a new table has no validated pre-build count for the delta guard; its owner flips snapshot on once a weekly has served it."
     },
     "spending_awards": {
       "floor": 800000,
@@ -135,7 +196,7 @@
       "growth": "rebuild",
       "snapshot": true,
       "smoke": true,
-      "_note": "rebuild-class per FEC-family reclass 2026-07-11. Floor RULED 3.5M (2026-07-11): table flat at 4,395,926 across the 8-build window \u2014 the ~50%-of-min doctrine is for tables that move; 3M left a 32% silent-loss window on a 0%-mover, and the floor's only marginal coverage is the DROP/no-baseline case, exactly when the delta guard is absent. 20.4% headroom = real restatement slack. 4M CONSIDERED AND REJECTED: 9% headroom is inside the noise band for a bulk-rebuilt FEC table; a floor that false-aborts on routine restatement becomes a tripwire people learn to override \u2014 worse than loose. Do not re-open on that reasoning. on_violation=alert RULED 2026-07-17: FEC restates legitimately, so a blocking floor false-fires on this table's normal behavior and a false abort takes down the weekly deploy \u2014 UNDERCOUNT now emits a non-blocking CRITICAL_TABLE_ALERT (routed to op-health: deploys-and-warns); MISSING/UNREADABLE still abort regardless of mode (a restatement can shrink a table, not vanish it \u2014 existence stays fail-closed, the 04-19 class)."
+      "_note": "rebuild-class per FEC-family reclass 2026-07-11. Floor RULED 3.5M (maintainer, 2026-07-11): table flat at 4,395,926 across the 8-build window \u2014 the ~50%-of-min doctrine is for tables that move; 3M left a 32% silent-loss window on a 0%-mover, and the floor's only marginal coverage is the DROP/no-baseline case, exactly when the delta guard is absent. 20.4% headroom = real restatement slack. 4M CONSIDERED AND REJECTED: 9% headroom is inside the noise band for a bulk-rebuilt FEC table; a floor that false-aborts on routine restatement becomes a tripwire people learn to override \u2014 worse than loose. Do not re-open on that reasoning. on_violation=alert RULED (maintainer 2026-07-17): FEC restates legitimately, so a blocking floor false-fires on this table's normal behavior and a false abort takes down the weekly deploy \u2014 UNDERCOUNT now emits a non-blocking CRITICAL_TABLE_ALERT (routed to op-health: deploys-and-warns); MISSING/UNREADABLE still abort regardless of mode (a restatement can shrink a table, not vanish it \u2014 existence stays fail-closed, the 04-19 class)."
     },
     "oira_reviews": {
       "floor": 40000,
@@ -169,25 +230,32 @@
     "lobbying_contributions": {
       "floor": 2500000,
       "growth": "incremental",
-      "snapshot": false,
+      "snapshot": true,
       "smoke": true
+    },
+    "lobbying_no_contribution_reports": {
+      "floor": 400000,
+      "growth": "incremental",
+      "snapshot": false,
+      "smoke": false,
+      "_note": "LD-203 reports that list no contributions, one row each, moved out of lobbying_contributions by maintainer's decision 119 (decisions_log \u00a7986; cyan 898d2970, relay datadawn cyan #2 item 1). 463,826 empty reports on the saved pages (2026-11-20); the floor is about 86% of that. snapshot false, like lobbying_contributions; smoke false (the smoke list stays small)."
     },
     "lobbying_bills": {
       "floor": 2500000,
       "growth": "incremental",
-      "snapshot": false,
+      "snapshot": true,
       "smoke": true
     },
     "government_units": {
       "floor": 80000,
       "growth": "incremental",
-      "snapshot": false,
+      "snapshot": true,
       "smoke": true
     },
     "bmf_group_members": {
       "floor": 350000,
       "growth": "incremental",
-      "snapshot": false,
+      "snapshot": true,
       "smoke": true
     },
     "entities": {
@@ -217,25 +285,25 @@
     "senate_office_totals": {
       "floor": 20000,
       "growth": "incremental",
-      "snapshot": false,
+      "snapshot": true,
       "smoke": true
     },
     "house_pre2016_office_totals": {
       "floor": 200000,
       "growth": "incremental",
-      "snapshot": false,
+      "snapshot": true,
       "smoke": true
     },
     "house_disbursements_nonpersonnel": {
       "floor": 2500000,
       "growth": "incremental",
-      "snapshot": false,
+      "snapshot": true,
       "smoke": true
     },
     "oge_pas_filings": {
       "floor": 700,
       "growth": "incremental",
-      "snapshot": false,
+      "snapshot": true,
       "smoke": true
     },
     "member_votes": {
@@ -247,7 +315,7 @@
     "hearing_members": {
       "floor": 800000,
       "growth": "incremental",
-      "snapshot": false,
+      "snapshot": true,
       "smoke": true
     },
     "crs_reports": {
@@ -405,6 +473,430 @@
       "snapshot": true,
       "smoke": false,
       "_note": "observed=568,770 @ A13 build 2026-07-12. minted 2026-07-12 from 09 v2 first real output (A13 build); rebuild-class, floor ~0.5x observed per the fec_contributions 50%-of-min doctrine (mover). Gate-2/r13: floor from ACTUAL output, not pre-rebuild expectation."
+    },
+    "agencies": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "agency_map": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "anchor_conflicts": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "bills_floor_time": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "bmf_group_exemptions": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "build_metadata": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "cbo_cost_estimates": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "commenter_lobby_overlap": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "committee_donor_summary": {
+      "absent": true,
+      "_absent_note": "ABSENCE CHECK, not a floor (relay datadawn green #6 item 1; decision 271; decisions_log, the section recording its landing). Its totals are wrong: measured 2026-12-13 on a sample of 20 served rows, each total was the member's served contributions from that donor times the number of committees joined times the donor committee's row count in fec_committees (receipts 2026-12-13_green_db103ba4/donor_summary/). So it is not served: 05 builds it into its local-only database (local_only/<build file name>.committee_donor_summary.db beside the build), never into the build. validate_critical_tables and deploy.sh refuse any build that contains it (PRESENT_BUT_MUST_BE_ABSENT). Was: snapshot only, growth rebuild, no floor (added 2026-09-06)."
+    },
+    "committee_jurisdiction": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "committee_memberships": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "committee_sectors": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "committee_sic_ranges": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "committee_trade_conflicts": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "committee_trade_counts": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "crs_report_bills": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "dd_id_redirects": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "docket_stats": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "docket_summary": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "earmarks": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "entity_dominance": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "entity_prominence": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "entity_relationships": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "fara_foreign_principals": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "fara_hearing_overlap": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "fara_registrant_docs": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "fara_registrants": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "fara_short_forms": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "fec_candidate_crosswalk": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "fec_candidates": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "fec_committees": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "fr_by_year": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "gao_legislation": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "hearing_witnesses": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "hearings": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "house_disbursements_personnel_agg": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "house_disbursements_summary": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "industries": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "industries_ntee_map": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "industries_sic_map": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "legislation_policy_summary": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "legislation_sponsor_summary": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "legislation_subject_summary": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "lis_to_bioguide": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "lobbying_affiliated_orgs": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "lobbying_bill_summary": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "lobbying_issue_agencies": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "lobbying_issue_codes": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "lobbying_issue_summary": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "nomination_actions": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "oge_pas_transactions": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "plum_book_appointees": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "roll_call_votes": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "speaker_activity": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "spending_agency_summary": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "spending_by_agency": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "stock_trades_by_ticker": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "ticker_sic": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "treaty_actions": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "uei_registry": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
+    },
+    "wh_visits_daily_agg": {
+      "floor": null,
+      "growth": "rebuild",
+      "snapshot": true,
+      "smoke": false,
+      "_note": "Added 2026-09-06 (delta-guard extension). Was never in this file: watched=41 of 124 while ALL 124 ship inside openregs.db.gz, so row-level change here reached consumers with nothing looking. Runtime was measured first and is a non-issue: 41 tables = 5.69s, all 124 = 17.38s (+11.7s; the snapshot runs twice per build, so ~23s on a 3h23m run = 0.2%). growth='rebuild' is PROVISIONAL and deliberately conservative: with no observed delta history for these tables, classing them 'incremental' would arm 61 new false-abort surfaces on day one, and a false positive that stops a 05:00 build is worse than a missed 1% drop. 'rebuild' still REPORTS every delta and still catches collapse (>5%). Reclassify individually to 'incremental' once a few builds show a table is genuinely monotonic."
     }
   }
 }
