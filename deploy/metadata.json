@@ -1373,7 +1373,8 @@
           "source": "USDA Animal and Plant Health Inspection Service, Animal Care public search tool",
           "source_url": "https://aphis.my.site.com/PublicSearchTool/s/",
           "columns": {
-            "inspection_type": "Not populated: empty on every row (checked 2026-10-19)."
+            "inspection_type": "Not populated: empty on every row (checked 2026-10-19).",
+            "source_status": "Blank unless we have confirmed USDA took this report down. \"No longer posted by USDA\" means USDA's search tool stopped listing it, and two checks of its link at least a day apart found it gone. We keep this row; the report itself is not mirrored here."
           }
         },
         "enforcement_actions": {

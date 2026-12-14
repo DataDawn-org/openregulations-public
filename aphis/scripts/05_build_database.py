@@ -43,7 +43,8 @@ DB_PATH = DB_DIR / "aphis.db"
 PIN_PATH = Path(__file__).resolve().parent / "inspection_id_pin.tsv"
 PIN_SHA256 = "da4578394612ac08aab33d672a071ee081b433a7c619c334a30626becbfb5117"
 PIN_REFUSED_EXIT = 3
-# The previous build (decisions_log §898 item 2, option (a), the drafting chat's call; relay datadawn green #2 item 1).
+# The previous build (decisions_log §898 item 2, option (a), the drafting chat's call; relay datadawn green #2 item 1;
+# widened to every report of the previous build, pinned or not, by relay datadawn green #4 item 1, the chat's call).
 # A served report the extract no longer carries (USDA took it down, or now lists it under a new link) stays served:
 # its row is copied, every column unchanged, from the aphis.db this build replaces, with its facility row when this
 # build has none for its certificate. The monthly refresh (owner queue 1016) marks such reports later, under §859. The
@@ -51,6 +52,21 @@ PIN_REFUSED_EXIT = 3
 # table or column the carry reads, or lacks a pinned served ID (selftest_aphis_inspection_ids.py, legs P1-P4):
 # building without it would drop served reports.
 PREVIOUS_REFUSED_EXIT = 4
+# §859 (the ruling on owner queue 1017) and §862 (owner queue 1022): a served report USDA no longer posts stays
+# served, with a note in a column of its own, inspections.source_status (the hearings column's name). A carried report
+# is marked only when confirm_aphis_source_state.py has recorded, for its link, two "not_posted" answers given while
+# the window was open (the session's control reports came back as PDFs), at least SOURCE_MIN_GAP apart, with no
+# "posted" answer after the earlier one: USDA's links answer a takedown and a throttle alike
+# (fetch_pdfs_archival.py:39-42), so one answer is never enough (relay datadawn green #1 item 2c). The mark stands
+# until a later check finds the PDF or the extraction lists the report again; an unreadable answer, or one given with
+# the window shut, never removes it (relay datadawn green #3 item 2).
+# A report this extraction lists is never marked. The file is read before the old aphis.db is removed: absent, nothing
+# is marked and the log says so; malformed, the build refuses (SOURCE_REFUSED_EXIT), because a corrupt file must not
+# read as an empty one. Test: selftest_aphis_source_status.py.
+SOURCE_CONFIRMATIONS_PATH = BASE_DIR / "aphis_source_confirmations.json"
+SOURCE_STATUS_NOT_POSTED = "No longer posted by USDA"
+SOURCE_MIN_GAP_HOURS = 24
+SOURCE_REFUSED_EXIT = 5
 INSPECTION_COLUMNS = ("id", "cert_number", "inspection_date", "inspection_type", "critical_count",
                       "noncritical_count", "direct_count", "teachable_moment_count", "pdf_url", "pdf_local_path")
 FACILITY_COLUMNS = ("cert_number", "customer_number", "legal_name", "dba_name", "site_name", "site_address",
@@ -90,7 +106,8 @@ CREATE TABLE IF NOT EXISTS inspections (
     direct_count INTEGER,
     teachable_moment_count INTEGER,
     pdf_url TEXT,
-    pdf_local_path TEXT
+    pdf_local_path TEXT,
+    source_status TEXT
 );
 
 -- Enforcement actions
@@ -256,7 +273,8 @@ def load_pin(path: Path, expected_sha256: str):
 
 
 def load_previous_build(path: Path, pinned: set):
-    """Read, from the aphis.db this build replaces, the row of every pinned served ID and every facility row.
+    """Read, from the aphis.db this build replaces, the row of every served report (pinned or not) and every
+    facility row.
     Returns (id -> inspection row, certificate -> facility row), in INSPECTION_COLUMNS / FACILITY_COLUMNS order.
 
     Refuses (SystemExit PREVIOUS_REFUSED_EXIT, the reason on stderr) when the file is missing, can't be read as a
@@ -279,8 +297,7 @@ def load_previous_build(path: Path, pinned: set):
             check = conn.execute("PRAGMA quick_check").fetchone()[0]
             if check != "ok":
                 refuse(f"fails SQLite's quick_check ({str(check)[:80]})")
-            insp = {r[0]: r for r in conn.execute(f"SELECT {', '.join(INSPECTION_COLUMNS)} FROM inspections")
-                    if r[0] in pinned}
+            insp = {r[0]: r for r in conn.execute(f"SELECT {', '.join(INSPECTION_COLUMNS)} FROM inspections")}
             fac = {r[0]: r for r in conn.execute(f"SELECT {', '.join(FACILITY_COLUMNS)} FROM facilities")}
         finally:
             conn.close()
@@ -289,8 +306,60 @@ def load_previous_build(path: Path, pinned: set):
     missing = pinned - set(insp)
     if missing:
         refuse(f"lacks {len(missing):,} pinned served ID(s), for example {sorted(missing)[0]}")
-    logger.info(f"Previous build: {len(insp):,} pinned served reports and {len(fac):,} facility rows read from {path}")
+    logger.info(f"Previous build: {len(insp):,} served reports ({len(pinned & set(insp)):,} of them pinned) and "
+                f"{len(fac):,} facility rows read from {path}")
     return insp, fac
+
+
+def source_qualifies(answers) -> bool:
+    """True when the answers show USDA no longer posts the report: two "not_posted" answers given with the window open,
+    at least SOURCE_MIN_GAP_HOURS apart, and no "posted" answer (a PDF, the window open or shut) at or after the
+    earlier of them. The confirmation stands until a later check finds the PDF: an "unreadable" answer, or a
+    "not_posted" one given with the window shut, says nothing about the report and never removes it (relay datadawn
+    green #3 item 2, the drafting chat's call). A report the extraction lists again is never marked:
+    mark_source_removed marks carried reports only."""
+    def t(a):
+        return datetime.strptime(a["at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    seq = sorted(answers, key=t)
+    if not seq:
+        return False
+
+    def gone(a):
+        return a["answer"] == "not_posted" and a.get("window_open") is True
+    for i, e in enumerate(seq):
+        if not gone(e) or any(x["answer"] == "posted" for x in seq[i + 1:]):
+            continue
+        if any(gone(f) and (t(f) - t(e)).total_seconds() >= SOURCE_MIN_GAP_HOURS * 3600 for f in seq[i + 1:]):
+            return True
+    return False
+
+
+def load_source_confirmations(path: Path) -> dict:
+    """Read confirm_aphis_source_state.py's answers. Returns link -> answers. Called before connect() removes the old
+    aphis.db, so a refusal (SystemExit SOURCE_REFUSED_EXIT, the reason on stderr) leaves it in place."""
+    path = Path(path)
+    if not path.exists():
+        logger.warning(f"Source confirmations: {path} is absent: no report is marked this build (decisions_log §859)")
+        return {}
+    try:
+        raw = json.loads(path.read_text())
+        out = {}
+        for e in raw["confirmations"]:
+            answers = e["answers"]
+            if not isinstance(e["link"], str) or not isinstance(answers, list):
+                raise ValueError("an entry lacks its link or its answers list")
+            for x in answers:
+                datetime.strptime(x["at"], "%Y-%m-%dT%H:%M:%SZ")
+                if x["answer"] not in ("posted", "not_posted", "unreadable"):
+                    raise ValueError(f"unknown answer {x['answer']!r}")
+            out[e["link"]] = answers
+    except Exception as ex:
+        print(f"REFUSED: the source confirmations file {path} is unreadable or malformed ({ex.__class__.__name__}: "
+              f"{str(ex)[:120]}); a corrupt file must not read as an empty one. aphis.db is left as it was.",
+              file=sys.stderr)
+        raise SystemExit(SOURCE_REFUSED_EXIT)
+    logger.info(f"Source confirmations: {len(out):,} link(s) with answers read from {path}")
+    return out
 
 
 def load_results(category: str) -> list[dict]:
@@ -493,13 +562,15 @@ class DatabaseBuilder:
         logger.info(f"  {len(pinned - used):,} pinned served ID(s) carried by no report in this extract")
 
     def carry_forward_absent_reports(self, previous):
-        """Carry forward, unchanged, every pinned served report that no report in this extract carries (decisions_log
-        §898 item 2, option (a)), with its facility row when this build has none for its certificate. Reads the built
-        tables, not the import's own counts, and re-reads them after: a pinned ID still absent stops the build."""
+        """Carry forward, unchanged, every report of the previous build, pinned or not, that no report in this extract
+        carries (decisions_log §898 item 2, option (a); widened by relay datadawn green #4 item 1), with its facility
+        row when this build has none for its certificate. Reads the built tables, not the import's own counts, and
+        re-reads them after: a previous build's ID still absent stops the build."""
         prev_insp, prev_fac = previous
         _by_link, pinned = self.pin
         present = {r[0] for r in self.conn.execute("SELECT id FROM inspections")}
-        absent = sorted(pinned - present)
+        absent = sorted(set(prev_insp) - present)
+        n_pin = len(pinned & set(absent))
         have_fac = {r[0] for r in self.conn.execute("SELECT cert_number FROM facilities")}
         n_fac = n_no_fac = 0
         for rec_id in absent:
@@ -516,15 +587,36 @@ class DatabaseBuilder:
                 else:
                     n_no_fac += 1
         self.conn.commit()
-        still = pinned - {r[0] for r in self.conn.execute("SELECT id FROM inspections")}
+        still = set(prev_insp) - {r[0] for r in self.conn.execute("SELECT id FROM inspections")}
         if still:
-            raise RuntimeError(f"carry-forward post-state: {len(still):,} pinned served ID(s) still absent, for "
+            raise RuntimeError(f"carry-forward post-state: {len(still):,} served ID(s) of the previous build still "
+                               f"absent, for "
                                f"example {sorted(still)[0]}")
-        logger.info(f"  {len(absent):,} pinned served report(s) carried forward unchanged from the previous build "
-                    f"(absent from this extract; decisions_log §898 item 2), with {n_fac:,} facility row(s) this build "
-                    f"had none for")
+        logger.info(f"  {len(absent):,} served report(s) carried forward unchanged from the previous build "
+                    f"({n_pin:,} pinned, {len(absent) - n_pin:,} not pinned; absent from this extract; decisions_log "
+                    f"§898 item 2), with {n_fac:,} facility row(s) this build had none for")
         if n_no_fac:
             logger.warning(f"  {n_no_fac:,} carried report(s) have a certificate with no facility row in either build")
+        return absent
+
+    def mark_source_removed(self, carried, confirmations):
+        """Mark each carried report whose link's answers qualify (source_qualifies) "No longer posted by USDA"
+        (decisions_log §859, §862). Only carried reports, those this extraction no longer lists, can be marked. Re-reads
+        the table after: every qualifying report carries the note, and no other row carries one."""
+        eligible = set(carried)
+        links = {r[0]: r[1] for r in self.conn.execute("SELECT id, pdf_url FROM inspections")}
+        qual = sorted(rid for rid in eligible if links.get(rid) and source_qualifies(confirmations.get(links[rid], [])))
+        self.conn.executemany("UPDATE inspections SET source_status = ? WHERE id = ?",
+                              [(SOURCE_STATUS_NOT_POSTED, rid) for rid in qual])
+        self.conn.commit()
+        marked = {r[0]: r[1] for r in self.conn.execute(
+            "SELECT id, source_status FROM inspections WHERE source_status IS NOT NULL")}
+        if set(marked) != set(qual) or any(v != SOURCE_STATUS_NOT_POSTED for v in marked.values()):
+            raise RuntimeError(f"source_status post-state: {len(marked):,} row(s) marked, {len(qual):,} qualify")
+        n_hist = sum(1 for rid in carried if links.get(rid) in confirmations)
+        logger.info(f"  {len(qual):,} carried report(s) marked \"{SOURCE_STATUS_NOT_POSTED}\" (decisions_log §859: two "
+                    f"answers a day apart with the window open, no PDF found since); "
+                    f"{len(carried) - len(qual):,} carried and served unmarked ({n_hist:,} of them with answers on file)")
 
     def import_enforcement(self, records: list[dict]):
         """Import enforcement action records."""
@@ -724,6 +816,8 @@ def main():
     # Also before connect(): the previous build's pinned reports, for the carry-forward (refuses when it can't
     # supply them).
     previous = load_previous_build(DB_PATH, pin[1])
+    # Also before connect(): USDA's recorded answers for §859's marking (refuses on a malformed file).
+    confirmations = load_source_confirmations(SOURCE_CONFIRMATIONS_PATH)
 
     builder = DatabaseBuilder(DB_PATH, pin=pin)
     builder.connect()
@@ -758,7 +852,9 @@ def main():
                        f"(relay datadawn green #3 item 2); annual_reports is built empty, as served")
 
         # Served reports the extract no longer carries, carried forward unchanged (decisions_log §898 item 2)
-        builder.carry_forward_absent_reports(previous)
+        carried = builder.carry_forward_absent_reports(previous)
+        # §859: carried reports USDA confirms it no longer posts are marked, not hidden
+        builder.mark_source_removed(carried, confirmations)
 
         # Build FTS index
         builder.build_fts()

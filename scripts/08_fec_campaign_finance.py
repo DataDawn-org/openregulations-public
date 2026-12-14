@@ -203,8 +203,12 @@ def create_session():
     session = requests.Session()
     retries = Retry(total=3, backoff_factor=2, status_forcelist=[500, 502, 503, 504])
     session.mount("https://", HTTPAdapter(max_retries=retries))
+    # DataDawn's declared agent, the standard crawler form (decisions_log §419 A1, the owner's 166; every source but the SEC
+    # keeps it, §419 A3; owner queue 1723). Every request goes through this session (selftest_loader_agents.py checks
+    # both). If the FEC refuses it, the run stops and the case goes to the agency through the owner, never back to an old or
+    # browser string (§419's term; the owner's July words, §1050).
     session.headers.update({
-        "User-Agent": "OpenRegs/1.0 (campaign finance data project)"
+        "User-Agent": "Mozilla/5.0 (compatible; DataDawn/1.0; +https://datadawn.org)"
     })
     return session
 
