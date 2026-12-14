@@ -69,18 +69,60 @@ except Exception:
 # === HTTP Session ===
 def create_session():
     session = requests.Session()
-    retries = Retry(
-        total=5, backoff_factor=3,
-        status_forcelist=[429, 500, 502, 503, 504],
-        respect_retry_after_header=True,
-    )
+    # No retries of any kind (relay datadawn blue #30): a request oversight.gov refuses (an answer of 400 or above, a
+    # rate-limit or busy answer included, or no answer at all) stops the run in fetch() below and is never sent again.
+    # This replaces Retry(total=5, backoff_factor=3, status_forcelist=[429, 500, 502, 503, 504]), which sent a refused
+    # 429 or 503 five more times (relay datadawn blue #29 item 2, measured against a local server).
+    retries = Retry(total=0, status_forcelist=None, respect_retry_after_header=False)
     session.mount("https://", HTTPAdapter(max_retries=retries, pool_maxsize=2))
+    # A declared DataDawn agent (maintainer 2026-10-11, "ok yes on honest agents", decisions_log §419 R1;
+    # owner queue 345), sent with the two lines §419's 10-11 evidence sent with it
+    # (working-docs/receipts/2026-10-11_purple16/honest_ua_probe.py). Accept and Accept-Language say
+    # what format the reader takes; they don't claim to be a browser (relay datadawn blue #1 item 3;
+    # without them oversight.gov answered 406). Since maintainer's 166 (2026-11-22, "166 -- ok", decisions_log
+    # §419 A1) the agent takes the standard crawler form: it names DataDawn and its address and only starts
+    # the way search engines' crawlers do. Checked by selftest_loader_agents.py. If oversight.gov refuses it,
+    # the next step is asking the site's operator, through maintainer; never a browser string (§419).
     session.headers.update({
-        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0",
+        "User-Agent": "Mozilla/5.0 (compatible; DataDawn/1.0; +https://datadawn.org)",
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "en-US,en;q=0.5",
     })
     return session
+
+
+class Refused(Exception):
+    """oversight.gov did not serve a page this run needs: the run stops and sends nothing more."""
+
+
+# The keys only a report page sets (the listing never does): purple ac1bc2f6's list in its review of relay datadawn
+# blue #30 (finding F1). A report page whose parse holds no value in any of them is treated as a challenge page.
+REPORT_ONLY_KEYS = ("agencies_reviewed", "agency_wide", "components", "external_entity", "external_url",
+                    "funds_for_better_use", "pdf_url", "questioned_costs", "recommendations", "title_full")
+
+
+def has_report_content(detail):
+    """True when the parsed report page holds a value (anything but None, "", [] or {}; a 0 counts) in a key only a
+    report page sets."""
+    return any(detail.get(k) not in (None, "", [], {}) for k in REPORT_ONLY_KEYS)
+
+
+def fetch(session, url, report_page=False):
+    """GET one page, or stop the run (relay datadawn blue #30; the July stop rule, as decisions_log §1054 (c) applies it
+    to GAO's pull: "any refusal, rate limit or challenge stops the pull"; §770 for the Senate sites).
+
+    Returns the response. A report page that answers 404 returns None: that page is skipped and the run goes on. Any
+    other answer of 400 or above, and a request that gets no answer, raises Refused naming the URL and the status; the
+    caller sends no further request."""
+    try:
+        resp = session.get(url, timeout=30)
+    except requests.exceptions.RequestException as e:
+        raise Refused(f"{url}: no answer ({type(e).__name__})") from e
+    if report_page and resp.status_code == 404:
+        return None
+    if resp.status_code >= 400:
+        raise Refused(f"{url}: HTTP {resp.status_code}")
+    return resp
 
 
 # === State Management ===
@@ -108,7 +150,7 @@ def parse_listing_page(html):
 
     table = soup.select_one("table.listing-table")
     if not table:
-        return reports, 0, 0
+        return reports, None, 0  # None: no listing table at all (a challenge page, or the site changed)
 
     # All rows are in a single <tbody>. Each report = 3 rows:
     #   1. tr.listing-table__row (main data)
@@ -225,19 +267,29 @@ def parse_listing_page(html):
 
 
 def run_listing_phase(session, state, limit=None, dry_run=False, delay=REQUEST_DELAY):
-    """Scrape all listing pages to discover IG reports."""
-    start_page = state.get("listing_page", 0)
+    """Scrape all listing pages to discover IG reports.
 
+    Always re-scans from page 0 once a prior run completed: oversight.gov
+    sorts newest-first so new IG reports appear at the top of page 0, and
+    existing reports are de-duped via `seen_urls`. Without this, the listing
+    phase was one-shot and the table went stale (see incident_log.md
+    2026-05-16). Use `--full` only when you want to reset listing_page mid-run.
+    """
     if state.get("listing_complete"):
-        log.info("Listing phase already complete. Use --full to re-run.")
-        return
+        # Prior run finished — re-scan from page 0 to pick up new reports.
+        start_page = 0
+    else:
+        # Prior run was interrupted — resume from where it left off.
+        start_page = state.get("listing_page", 0)
 
     log.info(f"=== Phase 1: Listing (starting at page {start_page}) ===")
 
     # First request to get total count
-    resp = session.get(f"{LISTING_URL}?items_per_page={ITEMS_PER_PAGE}&page=0", timeout=30)
-    resp.raise_for_status()
+    url = f"{LISTING_URL}?items_per_page={ITEMS_PER_PAGE}&page=0"
+    resp = fetch(session, url)
     _, total, last_page = parse_listing_page(resp.text)
+    if total is None:
+        raise Refused(f"{url}: HTTP {resp.status_code} but no listing table (a challenge page, or the site changed)")
     # Calculate last_page from total since pagination links may be truncated
     if total > 0:
         last_page = max(last_page, (total - 1) // ITEMS_PER_PAGE)
@@ -261,10 +313,11 @@ def run_listing_phase(session, state, limit=None, dry_run=False, delay=REQUEST_D
     for page_num in range(start_page, page_limit):
         try:
             url = f"{LISTING_URL}?items_per_page={ITEMS_PER_PAGE}&page={page_num}"
-            resp = session.get(url, timeout=30)
-            resp.raise_for_status()
+            resp = fetch(session, url)
 
-            reports, _, _ = parse_listing_page(resp.text)
+            reports, page_total, _ = parse_listing_page(resp.text)
+            if page_total is None:
+                raise Refused(f"{url}: HTTP {resp.status_code} but no listing table (a challenge page, or the site changed)")
 
             if dry_run:
                 for r in reports:
@@ -287,11 +340,14 @@ def run_listing_phase(session, state, limit=None, dry_run=False, delay=REQUEST_D
                         existing_stubs, indent=2, ensure_ascii=False
                     ))
 
-        except requests.exceptions.HTTPError as e:
-            log.error(f"  Page {page_num}: HTTP {e.response.status_code if e.response else '?'}")
-            if e.response is not None and e.response.status_code == 403:
-                log.warning("  Got 403 — backing off 60 seconds")
-                time.sleep(60)
+        except Refused:
+            # Keep the stubs the pages before this one found, then stop. The state's listing_page and
+            # listing_complete stay as the last checkpoint left them, as after a timeout.
+            if not dry_run:
+                listing_file.write_text(json.dumps(
+                    existing_stubs, indent=2, ensure_ascii=False
+                ))
+            raise
         except Exception as e:
             log.error(f"  Page {page_num}: {e}")
 
@@ -537,10 +593,23 @@ def run_detail_phase(session, state, limit=None, dry_run=False, delay=REQUEST_DE
         url = f"{SITE_BASE}{detail_url}" if detail_url.startswith("/") else detail_url
 
         try:
-            resp = session.get(url, timeout=30)
-            resp.raise_for_status()
+            resp = fetch(session, url, report_page=True)
+            if resp is None:
+                # A 404 on a report page: skipped with no file, so the page is asked for again next month, and the run
+                # goes on (relay datadawn blue #31 item 1). A file here would count as "already have" and be imported
+                # by the build as a report row holding only the listing's fields. The old status test read every error
+                # response's status as "?" (a requests Response answering 400 or above is falsy), so the old 404
+                # branch never ran (relay datadawn blue #29 item 2).
+                log.warning(f"  {report_id}: HTTP 404 — skipping; no file written, asked for again next run")
+                errors += 1
+                time.sleep(delay)
+                continue
 
             detail = parse_detail_page(resp.text)
+            if not has_report_content(detail):
+                # Served, but no report on the page: a challenge page, or the site changed. Stop like any refusal;
+                # nothing is saved for this page (relay datadawn blue #31 item 2).
+                raise Refused(f"{url}: HTTP {resp.status_code} but no report content (a challenge page, or the site changed)")
 
             # Merge stub + detail
             merged = {**stub, **detail}
@@ -561,19 +630,11 @@ def run_detail_phase(session, state, limit=None, dry_run=False, delay=REQUEST_DE
                 state["detail_index"] = i + 1
                 save_state(state)
 
-        except requests.exceptions.HTTPError as e:
-            status = e.response.status_code if e.response else "?"
-            if status == 403:
-                log.warning(f"  {report_id}: 403 — backing off 60s")
-                time.sleep(60)
-            elif status == 404:
-                log.warning(f"  {report_id}: 404 — skipping")
-                if not dry_run:
-                    out_file = OUTPUT_DIR / f"{report_id}.json"
-                    out_file.write_text(json.dumps({**stub, "_error": "404"}, indent=2))
-            else:
-                log.error(f"  {report_id}: HTTP {status}")
-            errors += 1
+        except Refused:
+            if not dry_run:
+                state["detail_index"] = i
+                save_state(state)
+            raise
         except Exception as e:
             log.error(f"  {report_id}: {e}")
             errors += 1
@@ -591,6 +652,14 @@ def run_detail_phase(session, state, limit=None, dry_run=False, delay=REQUEST_DE
 
 # === Main ===
 def main():
+    # Corpus write-lock seam gate (completeness spec §0.12, wave 1): delegated
+    # under monthly_update.sh's lock via CORPUS_LOCK_TOKEN_OPENREGS; standalone
+    # runs acquire (auto-release at exit); any other holder = hard stop.
+    import sys
+    sys.path.insert(0, "/mnt/data/datadawn/tools")
+    from corpus_lock import gate as _corpus_gate
+    _corpus_gate("openregs", intent="21_ig_reports.py (IG reports)")
+
     parser = argparse.ArgumentParser(description="Download IG reports from oversight.gov")
     parser.add_argument("--phase", choices=["listing", "detail", "all"],
                         default="all", help="Which phase to run")
@@ -618,11 +687,16 @@ def main():
     log.info(f"=== IG Reports Download ===")
     log.info(f"Phase: {args.phase}, Delay: {delay}s")
 
-    if args.phase in ("listing", "all"):
-        run_listing_phase(session, state, limit=args.limit, dry_run=args.dry_run, delay=delay)
+    try:
+        if args.phase in ("listing", "all"):
+            run_listing_phase(session, state, limit=args.limit, dry_run=args.dry_run, delay=delay)
 
-    if args.phase in ("detail", "all"):
-        run_detail_phase(session, state, limit=args.limit, dry_run=args.dry_run, delay=delay)
+        if args.phase in ("detail", "all"):
+            run_detail_phase(session, state, limit=args.limit, dry_run=args.dry_run, delay=delay)
+    except Refused as e:
+        # Exit non-zero so monthly_update.sh logs this step FAIL (relay datadawn blue #30).
+        log.error(f"STOPPED: {e}. No further request this run.")
+        sys.exit(3)
 
 
 if __name__ == "__main__":

@@ -8,9 +8,10 @@ every legislator who has both, and saves the mapping as lis_crosswalk.json.
 """
 
 import json
-import os
 import urllib.request
-from pathlib import Path
+import os
+
+USER_AGENT = "Mozilla/5.0 (compatible; DataDawn/1.0; +https://datadawn.org)"  # §419 A1's string; copied, no shared module holds it (relay datadawn blue #33)
 
 URLS = [
     "https://raw.githubusercontent.com/unitedstates/congress-legislators/gh-pages/legislators-current.json",
@@ -18,13 +19,12 @@ URLS = [
 ]
 
 # Also check local copies if available
-PROJECT_DIR = Path(__file__).resolve().parent.parent
 LOCAL_FILES = [
-    str(PROJECT_DIR / "congress_members" / "legislators-current.json"),
-    str(PROJECT_DIR / "congress_members" / "legislators-historical.json"),
+    "/mnt/data/datadawn/openregs/congress_members/legislators-current.json",
+    "/mnt/data/datadawn/openregs/congress_members/legislators-historical.json",
 ]
 
-OUTPUT_PATH = str(PROJECT_DIR / "congress_members" / "lis_crosswalk.json")
+OUTPUT_PATH = "/mnt/data/datadawn/openregs/congress_members/lis_crosswalk.json"
 
 
 def load_legislators():
@@ -37,7 +37,7 @@ def load_legislators():
                 data = json.load(f)
         else:
             print(f"Downloading: {url}")
-            with urllib.request.urlopen(url) as resp:
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": USER_AGENT})) as resp:
                 data = json.loads(resp.read().decode())
         all_legislators.extend(data)
         print(f"  -> {len(data)} legislators loaded")

@@ -10,7 +10,7 @@ Two-phase approach:
   Phase 2 (detail):  Scrape individual /products/{gao-number} pages for full metadata
 
 Source: gao.gov (Government Accountability Office)
-Auth: None (public data, Akamai CDN requires browser-like headers)
+Auth: None (public data). Sends a declared DataDawn agent, never a browser string (decisions_log §419 R1)
 Rate: ~3 seconds between requests (Akamai-friendly)
 
 Usage:
@@ -48,12 +48,18 @@ LISTING_URL = "https://www.gao.gov/reports-testimonies"
 PRODUCT_BASE = "https://www.gao.gov"
 ITEMS_PER_PAGE = 20  # fixed by gao.gov
 
-# Browser-like headers required by Akamai CDN
-BROWSER_HEADERS = {
-    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0",
+# A declared DataDawn agent (maintainer 2026-10-11, "ok yes on honest agents", decisions_log §419 R1;
+# owner queue 345), sent with the two lines §419's 10-11 evidence sent with it
+# (working-docs/receipts/2026-10-11_purple16/honest_ua_probe.py). Accept and Accept-Language say
+# what format the reader takes; they don't claim to be a browser (relay datadawn blue #1 item 3).
+# Since maintainer's 166 (2026-11-22, "166 -- ok", decisions_log §419 A1) the agent takes the standard crawler form:
+# it names DataDawn and its address and only starts the way search engines' crawlers do. Checked by
+# selftest_loader_agents.py. If gao.gov refuses it, the next step is asking GAO, through maintainer; never a browser
+# string (§419).
+REQUEST_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (compatible; DataDawn/1.0; +https://datadawn.org)",
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "Accept-Language": "en-US,en;q=0.5",
-    "Accept-Encoding": "identity",
 }
 
 # === Logging ===
@@ -83,7 +89,7 @@ def create_session():
         respect_retry_after_header=True,
     )
     session.mount("https://", HTTPAdapter(max_retries=retries, pool_maxsize=2))
-    session.headers.update(BROWSER_HEADERS)
+    session.headers.update(REQUEST_HEADERS)
     return session
 
 
@@ -170,12 +176,20 @@ def parse_listing_page(html):
 
 
 def run_listing_phase(session, state, limit=None, dry_run=False, delay=REQUEST_DELAY):
-    """Scrape all listing pages to discover report URLs."""
-    start_page = state.get("listing_page", 0)
+    """Scrape all listing pages to discover report URLs.
 
+    Always re-scans from page 0 once a prior run completed: gao.gov sorts
+    newest-first so new reports appear at the top, and existing reports are
+    de-duped via `existing_stubs`. Without this, the listing phase was
+    one-shot — same bug class as 21_ig_reports.py before its 2026-05-16 fix
+    (see incident_log.md).
+    """
     if state.get("listing_complete"):
-        log.info("Listing phase already complete. Use --full to re-run.")
-        return
+        # Prior run finished — re-scan from page 0 to pick up new reports.
+        start_page = 0
+    else:
+        # Prior run was interrupted — resume from where it left off.
+        start_page = state.get("listing_page", 0)
 
     log.info(f"=== Phase 1: Listing (starting at page {start_page}) ===")
     run_start = time.time()
@@ -463,6 +477,14 @@ def run_detail_phase(session, state, limit=None, dry_run=False, delay=REQUEST_DE
 
 # === Main ===
 def main():
+    # Corpus write-lock seam gate (completeness spec §0.12, wave 1): delegated
+    # under monthly_update.sh's lock via CORPUS_LOCK_TOKEN_OPENREGS; standalone
+    # runs acquire (auto-release at exit); any other holder = hard stop.
+    import sys
+    sys.path.insert(0, "/mnt/data/datadawn/tools")
+    from corpus_lock import gate as _corpus_gate
+    _corpus_gate("openregs", intent="19b_gao_direct.py (GAO reports)")
+
     parser = argparse.ArgumentParser(description="Download GAO reports from gao.gov")
     parser.add_argument("--phase", choices=["listing", "detail", "all"],
                         default="all", help="Which phase to run")

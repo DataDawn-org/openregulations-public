@@ -25,9 +25,14 @@ import time
 from pathlib import Path
 from xml.etree.ElementTree import iterparse
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cfr_id_map  # noqa: E402  stable section IDs (relay datadawn blue #2 item 2, #5 item 3)
+
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+
+USER_AGENT = "Mozilla/5.0 (compatible; DataDawn/1.0; +https://datadawn.org)"  # §419 A1's string; copied, no shared module holds it (relay datadawn blue #33)
 
 # === Configuration ===
 GOVINFO_BASE = "https://www.govinfo.gov/bulkdata/ECFR"
@@ -212,7 +217,7 @@ def create_session():
     session = requests.Session()
     retries = Retry(total=3, backoff_factor=2, status_forcelist=[500, 502, 503, 504])
     session.mount("https://", HTTPAdapter(max_retries=retries))
-    session.headers.update({"User-Agent": "OpenRegs/1.0 (regulatory data project)"})
+    session.headers.update({"User-Agent": USER_AGENT})
     return session
 
 
@@ -265,10 +270,42 @@ def clean_text(text):
     return text
 
 
+def auth_source_text(elem):
+    """Citation text of an AUTH/SOURCE/SECAUTH element. Both shapes occur in
+    the wild: part-level AUTH/SOURCE usually wrap the citation in PSPACE, while
+    SECAUTH carries it as direct text (0/36 PSPACE in title 9) -- so prefer
+    PSPACE, fall back to the element's own text minus the HED label (#310)."""
+    if elem is None:
+        return ""
+    pspace = elem.find("PSPACE")
+    if pspace is not None:
+        return clean_text(get_text(pspace))
+    parts = [elem.text or ""]
+    for child in elem:
+        if child.tag != "HED":
+            parts.append(get_text(child))
+        if child.tail:
+            parts.append(child.tail)
+    return clean_text(" ".join(p for p in parts if p))
+
+
 def extract_section_text(section_elem):
-    """Extract readable text from a section element."""
+    """Extract readable text from a section element.
+
+    A quoted block (EXTRACT) is taken whole, once: everything inside it is
+    skipped by the walk, so its paragraphs are not appended a second time
+    (they were before 2026-12, 3,264 of 123,415 sections; green's
+    data-quality item 1.4, relay datadawn blue #33 item 1).
+    """
+    inside_extract = set()
+    for block in section_elem.iter('EXTRACT'):
+        for inner in block.iter():
+            if inner is not block:
+                inside_extract.add(id(inner))
     parts = []
     for elem in section_elem.iter():
+        if id(elem) in inside_extract:
+            continue  # already in its EXTRACT's text
         if elem.tag in ('HEAD', 'SECTNO'):
             continue  # Skip headings, we store them separately
         if elem.tag in ('P', 'FP', 'P-1', 'P-2', 'P-3', 'FP-1', 'FP-2'):
@@ -334,36 +371,48 @@ def parse_title(xml_path, title_num):
         elif event == "end":
             div_type = elem.get("TYPE", "") if elem.tag.startswith("DIV") else ""
 
-            # Capture part-level authority and source
-            if div_type == "PART":
-                auth_elem = elem.find("AUTH")
-                if auth_elem is not None:
-                    pspace = auth_elem.find("PSPACE")
-                    if pspace is not None:
-                        part_auth = clean_text(get_text(pspace))
-                source_elem = elem.find("SOURCE")
-                if source_elem is not None:
-                    pspace = source_elem.find("PSPACE")
-                    if pspace is not None:
-                        part_source = clean_text(get_text(pspace))
+            # Capture part-level authority and source at the AUTH/SOURCE end
+            # events themselves: they close before the part's sections do, so
+            # the values are set for every section in the part. The old capture
+            # at PART end fired only AFTER all sections had already emitted --
+            # part_auth/part_source were always "" at emit time (#310 defect 1).
+            # part_auth/part_source reset at the next PART start.
+            if elem.tag == "AUTH":
+                part_auth = auth_source_text(elem) or part_auth
+            elif elem.tag == "SOURCE":
+                part_source = auth_source_text(elem) or part_source
 
             # Process sections (DIV8 TYPE="SECTION")
             if div_type == "SECTION":
-                section_num_elem = elem.find("SECTNO")
-                section_num = clean_text(section_num_elem.text) if section_num_elem is not None and section_num_elem.text else ""
-                # Strip § symbol
-                section_num = section_num.replace("§", "").strip()
-
                 head_elem = elem.find("HEAD")
                 heading = clean_text(head_elem.text) if head_elem is not None and head_elem.text else ""
 
-                # Section-level authority
-                sec_auth_elem = elem.find(".//SECAUTH")
-                sec_auth = ""
-                if sec_auth_elem is not None:
-                    pspace = sec_auth_elem.find("PSPACE")
-                    if pspace is not None:
-                        sec_auth = clean_text(get_text(pspace))
+                # The eCFR bulk XML carries the section number in the DIV8 N
+                # attribute (N="§ 1.1"); SECTNO is a govinfo annual-CFR element
+                # that never appears in these files (0 occurrences corpus-wide,
+                # verified 2026-07-10) -- kept only as a fallback. Semantics:
+                # "§§ x-y" is a reserved RANGE with no single section number ->
+                # "" (a legitimate absence); nonstandard conventions (Part 241
+                # "Section 01", "13.83-13.87") keep the N value verbatim -- the
+                # source has an identifier, so storing it beats a sentinel;
+                # UNKNOWN marks only rows where no source yields anything
+                # (failure != absence -- never leave those silently empty).
+                sectno_elem = elem.find("SECTNO")
+                sectno = clean_text(sectno_elem.text) if sectno_elem is not None and sectno_elem.text else ""
+                raw_num = clean_text(elem.get("N") or "") or sectno
+                if raw_num.startswith("§§"):
+                    section_num = ""
+                elif raw_num.startswith("§"):
+                    section_num = raw_num.replace("§", "").strip()
+                elif raw_num:
+                    section_num = raw_num
+                else:
+                    m = re.match(r"^§\s+(\S+)", heading)
+                    section_num = m.group(1).rstrip(".") if m else ("UNKNOWN" if heading.startswith("§") else "")
+
+                # Section-level authority (SECAUTH carries direct text, not
+                # PSPACE -- #310 defect 2; auth_source_text handles both)
+                sec_auth = auth_source_text(elem.find(".//SECAUTH"))
 
                 # Amendment citations
                 cita_elem = elem.find(".//CITA")
@@ -378,7 +427,11 @@ def parse_title(xml_path, title_num):
                 if agency is None:
                     agency = AGENCY_MAP.get((title_num, None), "")
 
-                section_id = f"{title_num}:{section_num}" if section_num else f"{title_num}:{elem.get('NODE', '')}"
+                # section_id stays NODE-based unconditionally: the number branch
+                # never fired historically (section_num was always empty), so
+                # every live row and citation URL is NODE-keyed -- populating
+                # section_number (2026-07-10, #305 r4) must not rekey 121K ids.
+                section_id = f"{title_num}:{elem.get('NODE', '')}"
 
                 sections.append({
                     "section_id": section_id,
@@ -411,6 +464,38 @@ def parse_title(xml_path, title_num):
 
     log.info(f"  Done: {len(sections)} sections from Title {title_num}")
 
+    # NODE collisions: eCFR reuses DIV8 NODE values (14 known instances --
+    # 13 [Reserved]-range shadows plus 29 CFR 2520.104b-1, which the collision
+    # silently dropped from the DB). Import is INSERT OR REPLACE, so the LAST
+    # occurrence holds the bare section_id in the live DB today: it keeps it
+    # (rekey trap -- live NODE-keyed ids must not move, see the 07-09 r4 note
+    # above), and EARLIER occurrences get a ::N suffix instead of being lost.
+    by_id = {}
+    for idx, sec in enumerate(sections):
+        by_id.setdefault(sec["section_id"], []).append(idx)
+    collided = 0
+    for sid, idxs in by_id.items():
+        if len(idxs) > 1:
+            for n, idx in enumerate(idxs[:-1], start=1):
+                sections[idx]["section_id"] = f"{sid}::{n}"
+                collided += 1
+    if collided:
+        log.info(f"  NODE collisions: {collided} earlier occurrence(s) re-keyed with ::N suffix")
+
+    # Stable section IDs (relay datadawn blue #2 item 2 and #5 item 3; cfr_id_map.py, its sidecar
+    # openregs/state/cfr_section_ids.db): each section keeps the ID it was served under, a new section gets an ID
+    # never issued before, and one line of counts per title goes to this log (report only). If the map refuses (a
+    # collapsed parse: more than max(50, 5%) of the title's live IDs would go) or fails, this title's parsed JSON
+    # from the last run is kept unchanged, so the build imports last week's rows for it, and main() exits 3 at the
+    # end: the weekly logs FAIL for 10_ecfr.py and pings its operational check red, without blocking the build.
+    try:
+        sections = cfr_id_map.apply_to_title(title_num, sections, log=log)
+    except Exception as e:  # noqa: BLE001  cfr_id_map.MapRefused or any failure of the map
+        kind = "REFUSED" if isinstance(e, cfr_id_map.MapRefused) else f"FAILED ({type(e).__name__})"
+        log.error(f"  CFR IDs title {title_num}: the ID map {kind}: {e}; this title's last parsed JSON is kept unchanged")
+        ID_MAP_HELD.append(title_num)
+        return sections
+
     # Save parsed JSON
     output_file = OUTPUT_DIR / f"title{title_num}_parsed.json"
     with open(output_file, "w") as f:
@@ -418,6 +503,9 @@ def parse_title(xml_path, title_num):
     log.info(f"  Saved: {output_file}")
 
     return sections
+
+
+ID_MAP_HELD = []   # titles whose JSON was kept because the ID map refused or failed (main exits 3)
 
 
 def main():
@@ -468,6 +556,9 @@ def main():
     log.info(f"  Elapsed: {elapsed / 60:.1f} minutes")
     log.info(f"  Output: {OUTPUT_DIR}")
     log.info(f"{'=' * 60}")
+    if ID_MAP_HELD:
+        log.error(f"CFR IDs: the ID map held {len(ID_MAP_HELD)} title(s), last week's parse kept: {ID_MAP_HELD}")
+        sys.exit(3)
 
 
 if __name__ == "__main__":

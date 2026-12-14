@@ -40,7 +40,7 @@ API keys are stored in `scripts/config.json` (never committed to git).
 | fec.db | `/mnt/data/datadawn/openregs/fec.db` | 47 GB | 7 | Full FEC data (104M individual contributions) |
 | fara.db | `/mnt/data/datadawn/openregs/fara.db` | 42 MB | 4 | Full FARA data |
 | votes.db | `/mnt/data/datadawn/openregs/votes.db` | 985 MB | 2 | Full vote records |
-| aphis.db | `/mnt/data/datadawn/openregs/aphis/db/aphis.db` | 53 MB | 5 | APHIS animal welfare |
+| aphis.db | `/mnt/data/datadawn/openregs/aphis/db/aphis.db` | 62.6 MB | 5 | APHIS animal welfare |
 
 The `openregs.db` is the production database deployed to Datasette. It contains curated subsets from all sources. The standalone databases (`lobbying.db`, `fec.db`, `fara.db`, `votes.db`) hold the complete raw downloads and are used as build sources.
 
@@ -199,9 +199,9 @@ Current regulatory text from eCFR bulk XML. 19 CFR titles (7, 9, 10, 14, 15, 17,
 
 | Column | Type | Description |
 |--------|------|-------------|
-| `section_id` | TEXT PK | e.g., `40:63.1` |
+| `section_id` | TEXT PK | NODE-based, e.g. `40:40:35.0.1.1.5.2.1.1` (deliberately independent of section_number — id stability for citation URLs) |
 | `title_number` | INTEGER | CFR title number |
-| `part_number` / `section_number` | TEXT | Part and section identifiers |
+| `part_number` / `section_number` | TEXT | Part and section identifiers. `section_number`: `""` = reserved range (`§§ x–y`, no single number); rare nonstandard source conventions kept verbatim (e.g. `Section 01`); `UNKNOWN` = extraction-failure sentinel. Not unique across titles/parts. |
 | `section_heading` | TEXT | Section heading text |
 | `agency` | TEXT | Responsible agency code |
 | `full_text` | TEXT | Full regulatory text |
@@ -321,6 +321,8 @@ All current and historical members of Congress. The universal linkage table.
 | `fec_ids` | TEXT | FEC candidate IDs (JSON array) |
 | `lis_id` | TEXT | LIS ID (Senate votes) |
 | `trade_count` / `speech_count` / `bills_sponsored` / `vote_count` | INTEGER | Pre-computed stats |
+| `fec_total_received` | INTEGER | PAC/party contributions RECEIVED — sum of FEC transaction_tp 24K+24Z only (recomputed 2026-05-25; previously summed all types incl. independent expenditures — see findings_register Pattern 4 / member_hub_data_audit_2026-05-25.md) |
+| `fec_ie_for` / `fec_ie_against` | INTEGER | Independent expenditures FOR (FEC 24E) / AGAINST (FEC 24A) the member — outside spending, NOT received |
 
 #### `committees` -- 233 rows
 
@@ -448,9 +450,17 @@ Activities by issue area, with specific issues lobbied and government entities c
 | `specific_issues` | TEXT | Detailed description |
 | `government_entities` | TEXT | Bodies contacted |
 
-#### `lobbying_contributions` -- 3,492,672 rows
+#### `lobbying_contributions` -- 3,135,346 rows
 
-LD-203 political contribution reports (lobbyist contributions to federal candidates/officeholders).
+LD-203 political contribution reports (lobbyist contributions to federal candidates/officeholders): one row per
+contribution item a report lists. A report that lists none is a row of `lobbying_no_contribution_reports` (below).
+
+#### `lobbying_no_contribution_reports` -- 463,826 rows
+
+LD-203 reports that list no contributions, one row per report, with the lobbyist who filed it (empty for an
+organization's own report): `filing_uuid`, `lobbyist_name`, `registrant_name`, `filer_type` (`lobbyist` or
+`organization`), `no_contributions` (1 if the filer ticked "no contributions", 0 if not), `filing_year`,
+`filing_period`, `received_date`.
 
 #### `lobbying_issue_codes` -- 79 rows
 
@@ -523,6 +533,7 @@ Committee hearing metadata from GovInfo CHRG collection (1993--present).
 | `detail_url` | TEXT | GovInfo detail URL |
 | `html_url` | TEXT | Link to HTML transcript |
 | `pdf_url` | TEXT | Link to PDF transcript |
+| `source_status` | TEXT | Empty while govinfo.gov lists the hearing; otherwise "No longer posted on govinfo.gov" (the hearing is kept with its other fields and its links are empty) or "No longer posted on govinfo.gov; DataDawn matched it to <ID>" (its details are under that ID) |
 
 #### `hearing_witnesses` -- ~100,000+ rows
 
@@ -738,6 +749,7 @@ Contributions to federal candidates (subset from FEC bulk data).
 | `cand_id` | TEXT | Candidate |
 | `transaction_dt` | TEXT | Transaction date |
 | `transaction_amt` | REAL | Dollar amount |
+| `transaction_tp` | TEXT | FEC itpas2 transaction type. 24K/24Z=contributions received, 24A=IE against, 24E=IE for, 24C/24F/24N=coordinated/comm. RULE: never SUM(transaction_amt) over this table without filtering transaction_tp. |
 | `employer` / `occupation` | TEXT | Contributor employment |
 | `state` | TEXT | Contributor state |
 | `cycle` | INTEGER | Election cycle |
@@ -830,7 +842,6 @@ Maps congressional committees to the industries they regulate. Used for identify
 | `chamber` | TEXT | Senate, House, or Joint |
 | `regulated_sectors` | TEXT | Description of regulated sectors |
 | `example_tickers` | TEXT | Representative stock tickers |
-| `gics_sectors` | TEXT | GICS sector classifications |
 | `sic_ranges` | TEXT | SIC code ranges |
 | `notes` | TEXT | Additional notes |
 
@@ -981,9 +992,9 @@ Trades by committee members in stocks whose SIC code falls within the committee'
 | `transaction_type` | TEXT | Purchase, Sale, etc. |
 | `amount_range` | TEXT | Dollar range |
 
-#### `committee_donor_summary` -- varies
+#### `committee_donor_summary` -- not served
 
-PAC donations to current committee members, pre-computed because the live join takes 95+ seconds.
+Not served: withdrawn because its totals counted each contribution several times (once for each committee the member sits on, and once for each row its donor committee has in `fec_committees`). The build still makes it, in a local database that is not published, so a corrected version can be checked against it. Its columns, for reference:
 
 | Column | Type | Description |
 |--------|------|-------------|
@@ -1072,7 +1083,8 @@ Full lobbying data including raw JSON and additional tables not in openregs.db.
 | `lobbying_registrations` | 137,404 | LD-1 registration details (client/registrant descriptions, addresses, countries) |
 | `lobbying_activities` | 3,528,264 | Activities (more complete than openregs.db subset) |
 | `lobbying_lobbyists` | 4,376,087 | Individual lobbyists |
-| `lobbying_contributions` | 0 | LD-203 contributions (schema ready) |
+| `lobbying_contributions` | 3,135,346 | LD-203 contribution items |
+| `lobbying_no_contribution_reports` | 463,826 | LD-203 reports that list no contributions, with the lobbyist who filed it |
 | `lobbying_issue_codes` | 79 | Reference: issue area codes |
 | `lobbying_gov_entities` | 257 | Reference: government entities |
 | `lobbying_filing_types` | 150 | Reference: filing type codes |
@@ -1085,7 +1097,7 @@ Full FEC bulk data with complete individual contribution records.
 |-------|------|-------------|
 | `fec_candidates` | 64,679 | Same as openregs.db |
 | `fec_committees` | 154,967 | Same as openregs.db |
-| `fec_individual_contributions` | 103,897,425 | ALL individual contributions (full dataset) |
+| `fec_individual_contributions` | varies (see note) | Raw itcont individual contributions — cycle-reloaded working table, NOT a stable corpus. |
 | `fec_contributions_to_candidates` | 4,395,926 | Contributions routed to candidates |
 | `fec_committee_transactions` | 44,030,642 | Committee-to-committee transactions |
 | `fec_candidate_committee_linkages` | 61,606 | Candidate-committee relationships |
@@ -1104,17 +1116,23 @@ Complete vote records (same tables as in openregs.db).
 | `roll_call_votes` | 26,359 | Roll call votes |
 | `member_votes` | 8,315,224 | Individual vote positions |
 
-### aphis.db (53 MB)
+### aphis.db (62.6 MB)
 
 APHIS animal welfare data from Salesforce API.
 
 | Table | Rows | Description |
 |-------|------|-------------|
-| `facilities` | 15,119 | Licensed/registered animal facilities |
-| `inspections` | 110,400 | Inspection records with violation counts |
+| `facilities` | 15,433 | Licensed/registered animal facilities |
+| `inspections` | 118,450 | Inspection records with violation counts (2014-01-30 to 2026-07-30) |
 | `annual_reports` | 0 | Annual reports (not yet populated) |
 | `enforcement_actions` | 0 | Enforcement actions (not yet populated) |
 | `teachable_moments` | 0 | Teachable moments (not yet populated) |
+
+#### `inspections`: `source_status`
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `source_status` | TEXT | Blank unless we have confirmed USDA took this report down. "No longer posted by USDA" means USDA's search tool stopped listing it, and two checks of its link at least a day apart found it gone. We keep this row; the report itself is not mirrored here. |
 
 ---
 
@@ -1243,8 +1261,8 @@ APHIS animal welfare data from Salesforce API.
 │   ├── senate_efd/                                # Senate eFD data
 │   ├── house/                                     # House filing indexes
 │   ├── house_ptrs/                                # House PTR PDFs
-│   ├── senate_raw.json                            # Raw Senate data
-│   └── senate_trades.json                         # Parsed Senate trades
+│   ├── senate_raw.json                            # Legacy third-party raw download (senate-stock-watcher-data): written only by loader 12's --senate phase, which the weekly does not run
+│   └── senate_trades.json                         # Legacy third-party copy (senate-stock-watcher-data): not fetched by the weekly or read by the build
 ├── hearings/                                      # GovInfo CHRG hearing metadata JSON
 ├── crs_reports/                                   # Congress.gov CRS report JSON
 ├── nominations/                                   # Congress.gov nomination JSON
@@ -1254,7 +1272,7 @@ APHIS animal welfare data from Salesforce API.
 ├── reference/                                     # Committee sector/jurisdiction CSVs
 ├── aphis/
 │   ├── scripts/                                   # APHIS extraction pipeline
-│   └── db/aphis.db                                # APHIS database (53 MB)
+│   └── db/aphis.db                                # APHIS database (62.6 MB)
 ├── scripts/                                       # Pipeline scripts (see below)
 │   └── config.json                                # API keys (NEVER commit)
 ├── deploy/

@@ -21,6 +21,8 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+USER_AGENT = "Mozilla/5.0 (compatible; DataDawn/1.0; +https://datadawn.org)"  # §419 A1's string; copied, no shared module holds it (relay datadawn blue #33)
+
 # === Configuration ===
 BASE_URL = "https://www.federalregister.gov/api/v1/documents.json"
 PROJECT_DIR = Path(__file__).resolve().parent.parent
@@ -59,6 +61,7 @@ signal.signal(signal.SIGTERM, _handle_signal)
 # === HTTP Session with retries ===
 def create_session():
     s = requests.Session()
+    s.headers["User-Agent"] = USER_AGENT
     retry = Retry(
         total=5,
         backoff_factor=2,
@@ -237,6 +240,23 @@ def main():
 
     status = "INTERRUPTED" if _shutdown else "COMPLETE"
     progress(f"Federal Register: {status} — {state['total_documents']} total documents, {len(errors)} errors")
+
+    # Acquisition floor (followup_queue #92). session_docs = pre-dedup documents
+    # actually FETCHED this run (state-skipped months add to year_total but not
+    # session_docs). FR re-pulls the current + prior month every run, so a clean
+    # run reads 0 only if the FR API went dark — the #113 open_comments collapse
+    # mode. FR is ARMED literal-zero: its only historical 0 was a --build-only
+    # run where the fetch never executed (resolved 2026-06-08). Skipped on
+    # _shutdown — an interrupted run carries a partial count, not a dark signal.
+    # A missing helper logs loud but never blocks ingestion; a real breach is a
+    # SystemExit(2) (BaseException — not caught by `except ImportError`).
+    if not _shutdown:
+        try:
+            from acquisition_floor import record_acquisition
+        except ImportError:
+            log.error("acquisition_floor module missing — #92 FR floor NOT enforced this run")
+        else:
+            record_acquisition("federal_register", session_docs, mode="literal_zero")
 
 if __name__ == "__main__":
     main()

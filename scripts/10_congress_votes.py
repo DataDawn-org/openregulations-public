@@ -38,6 +38,8 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+USER_AGENT = "Mozilla/5.0 (compatible; DataDawn/1.0; +https://datadawn.org)"  # §419 A1's string; copied, no shared module holds it (relay datadawn blue #33)
+
 # === Configuration ===
 API_BASE = "https://api.congress.gov/v3"
 HOUSE_CLERK_BASE = "https://clerk.house.gov/evs"
@@ -55,10 +57,25 @@ API_INTERVAL = 0.75  # ~4,800 req/hr, under the 5,000/hr limit
 XML_INTERVAL = 0.3   # polite delay for XML downloads from clerk/senate
 
 # Congress number -> (session_1_start_year, session_2_start_year)
-# Congress N covers years (1787 + 2*N - 1) and (1787 + 2*N)
+# Congress N covers years (1787 + 2*N) and (1788 + 2*N)
 CURRENT_CONGRESS = 119
 MIN_CONGRESS = 106
 MAX_CONGRESS = 119
+
+# Vote lists whose fetch failed this run (relay datadawn orange #11 item 2). The run still fetches every list it can
+# and builds the database; it exits 1 at the very end so the weekly counts it as failed (decisions_log §22: the
+# weekly itself still exits 0). Test: selftest_votes_list_failures.py.
+LIST_FAILURES = []
+
+# Senate vote pages whose fetch failed this run, a refusal above all (relay datadawn blue #27 item 2, measured by relay
+# datadawn orange #38): any fetch error but a 404 is counted, and the run exits 1 at the very end with LIST_FAILURES,
+# so the weekly counts it as failed. Before, a refused page was logged "Missing Senate vote XML" and the run exited 0.
+# A 404 stays a missing vote, logged and skipped. Test: selftest_votes_block_paths.py.
+PAGE_FAILURES = []
+
+# Set by --skip-senate: the weekly pauses www.senate.gov while it refuses us, and the House votes still download
+# (decisions_log §770; the switch is in weekly_update.sh). Test: selftest_senate_pause.py.
+SKIP_SENATE = False
 
 # === Logging ===
 LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -80,7 +97,7 @@ except Exception:
 
 def congress_years(congress):
     """Return the two calendar years for a congress number."""
-    year1 = 1787 + 2 * congress - 1
+    year1 = 1787 + 2 * congress
     year2 = year1 + 1
     return year1, year2
 
@@ -108,7 +125,7 @@ def create_api_session(api_key):
     session.params = {"api_key": api_key, "format": "json"}
     session.headers.update({
         "Accept": "application/json",
-        "User-Agent": "OpenRegs/1.0 (regulatory data project)",
+        "User-Agent": USER_AGENT,
     })
     return session
 
@@ -120,7 +137,7 @@ def create_xml_session():
                     status_forcelist=[500, 502, 503, 504])
     session.mount("https://", HTTPAdapter(max_retries=retries))
     session.headers.update({
-        "User-Agent": "OpenRegs/1.0 (regulatory data project)",
+        "User-Agent": USER_AGENT,
     })
     return session
 
@@ -142,17 +159,22 @@ def api_get(session, url, params=None):
         return None
 
 
-def xml_get(session, url):
-    """Download an XML resource with polite delay."""
+def xml_get(session, url, list_name=None, page_name=None):
+    """Download an XML resource with polite delay. A failed fetch of a vote list (list_name set) or of a Senate vote
+    page (page_name set) is recorded; a 404 is not a failure."""
     time.sleep(XML_INTERVAL)
     try:
         resp = session.get(url, timeout=30)
         if resp.status_code == 404:
             return None
         resp.raise_for_status()
-        return resp.text
+        return resp.content  # #253: bytes -> ET honors declared encoding; fixes BOM'd Clerk XML dropped under resp.text (ISO-8859-1 default)
     except requests.exceptions.RequestException as e:
         log.error(f"XML download error for {url}: {e}")
+        if list_name:
+            LIST_FAILURES.append(list_name)
+        if page_name:
+            PAGE_FAILURES.append(page_name)
         return None
 
 
@@ -239,6 +261,7 @@ def download_house_votes_api(api_session, congress, out_dir):
         data = api_get(api_session, url, params)
         if not data:
             log.error(f"  Failed to fetch house vote list at offset {offset}")
+            LIST_FAILURES.append(f"House vote list {congress} (offset {offset})")
             break
         batch = data.get("houseRollCallVotes", [])
         if not batch:
@@ -492,7 +515,7 @@ def get_senate_vote_list(xml_session, congress, session):
     given congress+session.
     """
     url = f"{SENATE_VOTE_LIST_BASE}/vote_menu_{congress}_{session}.xml"
-    xml_text_str = xml_get(xml_session, url)
+    xml_text_str = xml_get(xml_session, url, list_name=f"Senate vote list {congress}-{session}")
     if not xml_text_str:
         return []
 
@@ -500,6 +523,7 @@ def get_senate_vote_list(xml_session, congress, session):
         root = ET.fromstring(xml_text_str)
     except ET.ParseError:
         log.error(f"  Failed to parse Senate vote list XML for {congress}/{session}")
+        LIST_FAILURES.append(f"Senate vote list {congress}-{session} (unparseable)")
         return []
 
     vote_numbers = []
@@ -628,9 +652,11 @@ def download_senate_votes(xml_session, congress, out_dir):
                 f"{SENATE_VOTE_BASE}/vote{congress}{session}/"
                 f"vote_{congress}_{session}_{vote_num:05d}.xml"
             )
-            xml_text_str = xml_get(xml_session, url)
+            failed_before = len(PAGE_FAILURES)
+            xml_text_str = xml_get(xml_session, url, page_name=f"Senate vote {congress}-{session}-{vote_num}")
             if xml_text_str is None:
-                log.warning(f"  Missing Senate vote XML: {url}")
+                if len(PAGE_FAILURES) == failed_before:  # a 404; a failed fetch was logged and counted by xml_get
+                    log.warning(f"  Missing Senate vote XML: {url}")
                 continue
 
             record = parse_senate_vote_xml(xml_text_str, congress)
@@ -671,8 +697,11 @@ def download_congress_votes(api_session, xml_session, congress):
         # Fall back to House Clerk XML
         total += download_house_votes_xml(xml_session, congress, house_dir)
 
-    # Senate votes (always use Senate.gov XML)
-    total += download_senate_votes(xml_session, congress, senate_dir)
+    # Senate votes (always use Senate.gov XML), unless the weekly paused the site (--skip-senate, decisions_log §770)
+    if SKIP_SENATE:
+        log.info(f"  Senate votes for congress {congress} skipped (--skip-senate): www.senate.gov is not contacted")
+    else:
+        total += download_senate_votes(xml_session, congress, senate_dir)
 
     return total
 
@@ -870,7 +899,13 @@ def main():
         "--skip-db", action="store_true",
         help="Skip database build after downloading"
     )
+    parser.add_argument(
+        "--skip-senate", action="store_true",
+        help="Download House votes only; never contact www.senate.gov (decisions_log §770)"
+    )
     args = parser.parse_args()
+    global SKIP_SENATE
+    SKIP_SENATE = args.skip_senate
 
     if args.build_db:
         build_database()
@@ -920,9 +955,29 @@ def main():
     log.info(f"  Elapsed: {elapsed / 60:.1f} minutes")
     log.info("=" * 60)
 
+    # Acquisition counter (followup_queue #92, OBSERVE-ONLY). grand_total =
+    # Σ download_congress_votes() = pre-dedup votes pulled this run. Reached only
+    # on the download path (--build-db returns early above), so a --build-db run
+    # never records. SESSION-GATED (recess → 0 is normal); observe feeds the
+    # wave-2 staleness primitive. Never breaches.
+    try:
+        from acquisition_floor import record_acquisition
+        record_acquisition("roll_call_votes", grand_total, mode="observe")
+    except ImportError:
+        log.error("acquisition_floor module missing — #92 observe counter not recorded")
+
     # Build database unless skipped
     if not args.skip_db:
         build_database()
+
+    # Last, after the build, so a failed list or vote page changes only how the run is counted, never what is built.
+    if LIST_FAILURES:
+        log.error(f"{len(LIST_FAILURES)} vote list fetch(es) failed: {'; '.join(LIST_FAILURES)}; exit 1")
+    if PAGE_FAILURES:
+        shown = "; ".join(PAGE_FAILURES[:10]) + ("; ..." if len(PAGE_FAILURES) > 10 else "")
+        log.error(f"{len(PAGE_FAILURES)} Senate vote page fetch(es) failed: {shown}; exit 1")
+    if LIST_FAILURES or PAGE_FAILURES:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

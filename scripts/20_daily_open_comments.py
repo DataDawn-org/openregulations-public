@@ -27,8 +27,10 @@ import os
 import sqlite3
 import sys
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+USER_AGENT = "Mozilla/5.0 (compatible; DataDawn/1.0; +https://datadawn.org)"  # §419 A1's string; copied, no shared module holds it (relay datadawn blue #33)
 
 # ── Configuration ──────────────────────────────────────────────────────────
 
@@ -113,6 +115,12 @@ WINDOW_DAYS = 365
 # The fetcher does NOT decide whether they belong — it labels them and lets
 # consumers include or exclude.
 PERPETUAL_DOCKET_YEAR = 2050
+
+# Which grain the writer actually produced for comment_end_date this run (queue #498):
+# "eastern" is the only correct value; any "utc_fallback(...)" means the zone conversion was
+# unusable and the column silently carries the old UTC-rolled date. Recorded in _metadata so a
+# reader can tell the two states apart from the DATA (the column note says they cannot).
+END_DATE_GRAIN = {"mode": "unset"}
 
 # Anticipate the path switch instead of discovering it. Since PAGE_SIZE=250 the
 # job takes SINGLE-PASS and the windowed branch is dormant — dormant code that
@@ -282,7 +290,7 @@ def fetch_open_documents(api_key, state_path=None, record_state=True):
     """
     import requests
     session = requests.Session()
-    session.headers["User-Agent"] = "DataDawn-OpenRegs/1.0"
+    session.headers["User-Agent"] = USER_AGENT
 
     today = datetime.now(tz=None).strftime("%Y-%m-%d")
 
@@ -581,13 +589,41 @@ def parse_document(doc):
             return None
         return val[:19].replace("T", " ")  # YYYY-MM-DD HH:MM:SS
 
+    def parse_end_date(val):
+        """Eastern CALENDAR DATE of the comment-close instant (queue #498 writer fix, 2026-09-05).
+
+        regulations.gov expresses the 11:59:59 PM Eastern deadline as a UTC instant
+        ('2026-08-15T03:59:59Z' == Aug 14 ET), so `val[:10]` is the UTC-rolled day AFTER the
+        official deadline on every end-of-day close (measured 1,116/1,116 rows, 2026-09-05).
+        Convert by TIMEZONE, never by subtracting a day (a -1d shortcut breaks on the first
+        mid-day close). A zoneinfo that is missing or returns a non-Eastern offset falls back
+        to the old UTC slice and records it in `_metadata.comment_end_date_grain`, so a silent
+        wrong-zone conversion cannot pass as a fix (eastern_cursor.py pattern, #706 c5).
+        Scope: the END date only — posted/start dates are midnight-ET instants whose UTC
+        slice already equals the ET date; changing them is a §118 bucketing question.
+        """
+        if not val:
+            return None
+        try:
+            from zoneinfo import ZoneInfo
+            ts = datetime.strptime(val[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+            local = ts.astimezone(ZoneInfo("America/New_York"))
+            off = local.utcoffset()
+            if off in (timedelta(hours=-4), timedelta(hours=-5)):
+                END_DATE_GRAIN["mode"] = "eastern"
+                return local.date().isoformat()
+            END_DATE_GRAIN["mode"] = f"utc_fallback(bad_offset={off})"
+        except Exception as e:  # missing tzdata, malformed value, etc.
+            END_DATE_GRAIN["mode"] = f"utc_fallback({type(e).__name__})"
+        return val[:10]
+
     posted = parse_date(attrs.get("postedDate"))
     posted_year = int(posted[:4]) if posted else None
     posted_month = int(posted[5:7]) if posted else None
 
     # Perpetual-docket label (queue #464) — see PERPETUAL_DOCKET_YEAR. NULL, not
     # 0, when there is no end date at all: "we don't know" is not "closes soon".
-    end_date = parse_date(attrs.get("commentEndDate"))
+    end_date = parse_end_date(attrs.get("commentEndDate"))
     perpetual = None
     if end_date:
         try:
@@ -607,6 +643,7 @@ def parse_document(doc):
         "posted_month": posted_month,
         "comment_start_date": parse_date(attrs.get("commentStartDate")),
         "comment_end_date": end_date,
+        "comment_end_datetime": parse_datetime(attrs.get("commentEndDate")),
         "perpetual_docket": perpetual,
         "last_modified": parse_datetime(attrs.get("lastModifiedDate")),
         "fr_doc_num": attrs.get("frDocNum"),
@@ -647,7 +684,13 @@ def build_database(db_path, rows):
             posted_year INTEGER,
             posted_month INTEGER,
             comment_start_date TEXT,
-            comment_end_date TEXT,
+            comment_end_date TEXT,      -- EASTERN calendar date of the close (queue #498 writer
+                                        -- fix, 2026-09-05; was the UTC-rolled day AFTER the ET
+                                        -- deadline before that). Display-grade only.
+            comment_end_datetime TEXT,  -- full UTC close ("YYYY-MM-DD HH:MM:SS", queue #498):
+                                        -- the API expresses the 11:59:59 PM ET deadline as a UTC
+                                        -- datetime. AUTHORITATIVE: the predicate, days_left and
+                                        -- any timezone-aware render derive from THIS column.
             perpetual_docket INTEGER,   -- 1 = sentinel end date (queue #464); NULL = no end date
             last_modified TEXT,
             fr_doc_num TEXT,
@@ -669,12 +712,14 @@ def build_database(db_path, rows):
         INSERT INTO documents
         (id, agency_id, docket_id, title, document_type, subtype,
          posted_date, posted_year, posted_month,
-         comment_start_date, comment_end_date, perpetual_docket, last_modified,
+         comment_start_date, comment_end_date, comment_end_datetime,
+         perpetual_docket, last_modified,
          fr_doc_num, open_for_comment, withdrawn, object_id)
         VALUES
         (:id, :agency_id, :docket_id, :title, :document_type, :subtype,
          :posted_date, :posted_year, :posted_month,
-         :comment_start_date, :comment_end_date, :perpetual_docket, :last_modified,
+         :comment_start_date, :comment_end_date, :comment_end_datetime,
+         :perpetual_docket, :last_modified,
          :fr_doc_num, :open_for_comment, :withdrawn, :object_id)
     """
     conn.executemany(sql, rows)
@@ -692,7 +737,7 @@ def build_database(db_path, rows):
     conn.execute("CREATE INDEX idx_docs_withdrawn ON documents(withdrawn)")
     conn.execute("CREATE INDEX idx_docs_perpetual ON documents(perpetual_docket)")
 
-    # ── THE FILTERED POPULATION, DEFINED ONCE (queue #476, ruling 2026-08-11) ──
+    # ── THE FILTERED POPULATION, DEFINED ONCE (queue #476, maintainer ruling 2026-08-11) ──
     # Five consumer query-sites across three files each carried their own copy of the
     # open-comment predicate, and all five omitted `perpetual_docket` — the signature of
     # a filter living at the wrong layer. The measured cost: FMCSA's agency hub listed
@@ -702,40 +747,37 @@ def build_database(db_path, rows):
     # ALL THREE predicates are load-bearing, each for a DIFFERENT reason. An earlier draft
     # of this view dropped the date predicate on the grounds that it "filters nothing" —
     # true on any day the cron is healthy, and the same point-in-time observation that
-    # does not justify dropping `withdrawn = 0` one line over. review caught the asymmetry;
+    # does not justify dropping `withdrawn = 0` one line over. maintainer caught the asymmetry;
     # the reasoning below is why it stays.
     #
-    #   comment_end_date >= date('now')
+    #   comment_end_datetime >= datetime('now')
     #     THE CLIENT-SIDE STALENESS BACKSTOP, load-bearing ONLY in the failure state —
     #     which is exactly why measuring a healthy day says nothing about it. Walk it:
     #     the 06:30 cron fails for three days. WITH this predicate, closed dockets age
-    #     out of every panel as their dates pass and the site quietly shrinks toward
-    #     empty — visibly degraded, never wrong. WITHOUT it, the site serves the day-one
-    #     population as currently-open indefinitely: banner, agency tiles, counts, all
-    #     confidently stale. That is fail-OPEN on the freshness axis, introduced by a
-    #     cleanup, and invisible to every measurement taken while the cron works.
-    #     GRAIN MIRRORS THE BUILD, deliberately: the build fetches
-    #     `filter[commentEndDate][ge] = today` with `today = strftime("%Y-%m-%d")`, i.e.
-    #     >= at DAY grain, so the view decays in sync with what the build would have
-    #     done. It is NOT `> datetime('now')` — the old consumer form, wrong twice over
-    #     and measured 2026-08-11: `comment_end_date` is stored DATE-ONLY (986/986 rows,
-    #     length exactly 10), so comparing against a datetime sorts a docket closing
-    #     today BELOW 'now' from 00:00:01 and hides it for the whole (stored) final day —
-    #     which includes the real period's last ~4 live hours, see UTC BOUNDARY below;
-    #     and `>` rather than `>=` excludes the closing-today row that the build
-    #     deliberately fetched.
-    #     UTC BOUNDARY — CORRECTED 2026-08-14 (measured against the raw API; the
-    #     2026-08-11 note here had the direction BACKWARDS): regulations.gov expresses
-    #     the 11:59:59 PM ET close as a UTC datetime (e.g. 2026-08-15T03:59:59Z for an
-    #     Aug-14 ET deadline) and parse_date stores its first 10 chars, so
-    #     comment_end_date is the UTC-ROLLED date — the day AFTER the ET calendar
-    #     deadline. Consequence: `>= date('now')` NEVER drops a live period early; it
-    #     holds the row through the real 03:59/04:59Z close and errs ~20h late-open
-    #     only. (It also means the stored/displayed date is one day after the official
-    #     ET deadline — a display-contract question tracked in the queue, not a
-    #     predicate defect.) The build has the same day-grain property (VPS is
-    #     Etc/UTC), mirrored convention — the view decays in sync with the fetch.
-    #     Changing it means changing both.
+    #     out of every panel as their close moments pass and the site quietly shrinks
+    #     toward empty — visibly degraded, never wrong. WITHOUT it, the site serves the
+    #     day-one population as currently-open indefinitely: banner, agency tiles,
+    #     counts, all confidently stale. That is fail-OPEN on the freshness axis,
+    #     introduced by a cleanup, and invisible while the cron works.
+    #     WHY DATETIME GRAIN (changed 2026-08-14 from `comment_end_date >= date('now')`,
+    #     reviewer ruling: fix at storage, derive the predicate from the full
+    #     timestamp): regulations.gov expresses the 11:59:59 PM ET close as a UTC
+    #     datetime (e.g. 2026-08-15T03:59:59Z for an Aug-14 ET deadline — measured
+    #     1,022/1,022 ISO-with-Z, times only 03:59:59Z/04:59:59Z, i.e. end-of-ET-day
+    #     under EDT/EST), so the date-only column is the UTC-ROLLED day AFTER the ET
+    #     deadline. The old day-grain predicate therefore never dropped a live period
+    #     early but held every closed one ~20h late — and because the stored date also
+    #     reads one day high, that late-open window rendered "open, closes today" for a
+    #     period already closed (queue #498). Comparing the FULL stored close against
+    #     datetime('now') (both UTC) drops the row at the true close moment: no early
+    #     drop, no late-open window. The build's fetch stays day-grain (`[ge] today`),
+    #     which is now the SUPERSET boundary — it deliberately over-fetches the final
+    #     UTC day and the view carries the exact cut.
+    #     (The +1-day DISPLAY of comment_end_date was closed at the writer on 2026-09-05:
+    #     the date column is now the Eastern calendar date. days_left MUST still derive
+    #     from comment_end_datetime -- julianday() of a bare date is midnight UTC, which is
+    #     ~20h BEFORE the true close once the date is Eastern, so a date-based days_left
+    #     reads one day low. The UTC-rolled date had masked that by accident.)
     #
     #   withdrawn = 0
     #     Not a re-derivation: the build STORES the flag (see the row mapping above) but
@@ -761,7 +803,7 @@ def build_database(db_path, rows):
     conn.execute(
         "CREATE VIEW open_comments_active AS "
         "SELECT * FROM documents "
-        "WHERE comment_end_date >= date('now') "
+        "WHERE comment_end_datetime >= datetime('now') "
         "AND withdrawn = 0 "
         "AND perpetual_docket IS NOT 1"
     )
@@ -770,6 +812,8 @@ def build_database(db_path, rows):
     conn.execute("CREATE TABLE _metadata (key TEXT PRIMARY KEY, value TEXT)")
     conn.execute("INSERT INTO _metadata VALUES ('updated_at', ?)",
                  (datetime.now().strftime("%Y-%m-%d %H:%M:%S"),))
+    conn.execute("INSERT INTO _metadata VALUES ('comment_end_date_grain', ?)",
+                 (END_DATE_GRAIN["mode"],))
     conn.execute("INSERT INTO _metadata VALUES ('document_count', ?)",
                  (str(len(rows)),))
 
@@ -793,12 +837,67 @@ def build_database(db_path, rows):
         except sqlite3.DatabaseError:
             pass  # live DB unreadable, fall through and swap
 
-    # Atomic rename into place
-    if db_path.exists():
-        db_path.unlink()
-    tmp_path.rename(db_path)
-
+    # IN-PLACE PUBLISH (2026-09-06, decisions_pending C9 — maintainer: "in-place as the durable fix"). The
+    # rename-into-place this replaced gave the live path a NEW inode every day; Datasette keeps the old
+    # inode open, so the served surface only refreshed on a service restart — and that restart was
+    # disarmed 2026-08-15, leaving a Saturday snapshot served as "daily" for three weeks. Same inode
+    # ⇒ readers see the new rows at their next statement after COMMIT; no restart, no publish path.
+    # First run (no live file): plain rename. Any failure ⇒ ROLLBACK, live untouched, tmp kept.
+    if not db_path.exists():
+        tmp_path.rename(db_path)
+        return len(rows), len(docket_ids)
+    publish_in_place(tmp_path, db_path)
+    tmp_path.unlink(missing_ok=True)
     return len(rows), len(docket_ids)
+
+
+def publish_in_place(tmp_path, live_path):
+    """Replace every table of LIVE with the contents of TMP inside ONE transaction, keeping LIVE's inode.
+
+    Unchanged DDL → DELETE + INSERT (indexes maintained). Changed DDL → DROP + CREATE (Datasette re-reads
+    sqlite_master when schema_version changes). Tables gone from TMP are dropped. Indexes reconciled by DDL.
+    Readers (Datasette, Python default busy timeout 5 s) wait out the millisecond exclusive window at COMMIT.
+    """
+    live = sqlite3.connect(str(live_path), timeout=30)
+    live.execute("PRAGMA busy_timeout=30000")
+    live.execute("ATTACH DATABASE ? AS new", (str(tmp_path),))
+    try:
+        new_objs = live.execute(
+            "SELECT type, name, sql FROM new.sqlite_master WHERE sql IS NOT NULL "
+            "ORDER BY CASE type WHEN 'table' THEN 0 ELSE 1 END, name").fetchall()
+        new_tables = {n: sql for t, n, sql in new_objs if t == "table"}
+        live_tables = {r[0]: r[1] for r in live.execute(
+            "SELECT name, sql FROM main.sqlite_master WHERE type='table'")}
+        live.execute("BEGIN IMMEDIATE")
+        for name, sql in new_tables.items():
+            if live_tables.get(name) == sql:
+                live.execute(f'DELETE FROM main."{name}"')
+            else:
+                live.execute(f'DROP TABLE IF EXISTS main."{name}"')
+                live.execute(sql)                       # unqualified CREATE → main
+            live.execute(f'INSERT INTO main."{name}" SELECT * FROM new."{name}"')
+        for name in live_tables:
+            if name not in new_tables:
+                live.execute(f'DROP TABLE main."{name}"')
+        live_idx = {r[0]: r[1] for r in live.execute(
+            "SELECT name, sql FROM main.sqlite_master WHERE type='index' AND sql IS NOT NULL")}
+        for t, name, sql in new_objs:
+            if t == "index" and live_idx.get(name) != sql:
+                live.execute(f'DROP INDEX IF EXISTS main."{name}"')
+                live.execute(sql)
+        # the world, not the process: every table's row count must agree before COMMIT
+        for name in new_tables:
+            a = live.execute(f'SELECT COUNT(*) FROM main."{name}"').fetchone()[0]
+            b = live.execute(f'SELECT COUNT(*) FROM new."{name}"').fetchone()[0]
+            if a != b:
+                raise RuntimeError(f"in-place publish: {name} main={a} new={b} — rolling back")
+        live.execute("COMMIT")
+    except Exception:
+        live.execute("ROLLBACK")
+        raise
+    finally:
+        live.execute("DETACH DATABASE new")
+        live.close()
 
 
 # ── Main ───────────────────────────────────────────────────────────────────
