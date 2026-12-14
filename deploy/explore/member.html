@@ -1132,6 +1132,7 @@
             writeURL();
 
             // Smart ticker detection: if query looks like a stock ticker, go straight to ticker view
+            let tickerErr = null;  // the ticker check's own failure, if it failed (purple ac1bc2f6's N3)
             if (currentQuery && looksLikeTicker(currentQuery)) {
                 resultsDiv.innerHTML = '<div class="loading"><div class="loading-dots"><span></span><span></span><span></span></div></div>';
                 statusDiv.textContent = 'Checking ticker...';
@@ -1150,7 +1151,7 @@
                         openTicker(tq);
                         return;
                     }
-                } catch (e) { /* fall through to normal search */ }
+                } catch (e) { tickerErr = e; /* fall through to the name search; if it finds no one, say the check failed */ }
             }
             if (sg !== searchGen) return;  // a newer search was asked for
 
@@ -1193,6 +1194,17 @@
                 if (sg !== searchGen) return;  // a newer search was asked for
                 hasMore = rows.length > PAGE_SIZE;
                 const display = rows.slice(0, PAGE_SIZE);
+
+                if (display.length === 0 && tickerErr) {  // the ticker check failed: finding no one by name is no answer to a ticker, so don't claim there are no members
+                    resultsDiv.innerHTML = `
+                        <div class="empty-state">
+                            <div class="empty-icon">&#9888;</div>
+                            <p>Error fetching data</p>
+                            <div class="hint">${esc(tickerErr.message)}</div>
+                        </div>`;
+                    statusDiv.textContent = '';
+                    return;
+                }
 
                 if (display.length === 0) {
                     resultsDiv.innerHTML = `
