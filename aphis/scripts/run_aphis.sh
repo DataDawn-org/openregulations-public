@@ -296,6 +296,13 @@ if ! $SKIP_PDFS; then
     run_script "PDF Downloads" "$SCRIPT_DIR/04_download_pdfs.py"
 fi
 
+# Phase 4b: USDA's answers for served reports this extraction no longer lists (decisions_log §859, §862; owner
+# queue 1016). Before the build, which reads them and marks a carried report "No longer posted by USDA" only on two
+# answers a day apart. Its failure never stops the build: the build marks from the file as it stands.
+if ! run_script "Source-state lookups" "$SCRIPT_DIR/confirm_aphis_source_state.py"; then
+    log "WARNING: the source-state lookups failed; the build marks from aphis_source_confirmations.json as it stands"
+fi
+
 # Phase 5: Build database, then the certificate check and the populate step
 rebuild_database
 

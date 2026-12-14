@@ -30,6 +30,11 @@ from urllib3.util.retry import Retry
 
 # === Configuration ===
 API_BASE = "https://api.usaspending.gov/api/v2"
+# DataDawn's declared agent, the standard crawler form (decisions_log §419 A1, the owner's 166; every source but the SEC keeps
+# it, §419 A3). Every request below goes through make_session()'s session, so every request sends it
+# (selftest_loader_agents.py checks both). If USAspending refuses it, the run stops and the case goes to the agency
+# through the owner, never to a browser string (§419's term; the owner's July words, §1050).
+USER_AGENT = "Mozilla/5.0 (compatible; DataDawn/1.0; +https://datadawn.org)"
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 OUTPUT_DIR = PROJECT_DIR / "usaspending"
 LOG_DIR = PROJECT_DIR / "logs"
@@ -74,7 +79,7 @@ AGENCIES = {
     "FEMA":  ("subtier", "Federal Emergency Management Agency"),
 }
 
-GRANT_CODES = ["02", "03", "04", "05"]
+GRANT_CODES = ["02", "03", "04", "05", "F001", "F002"]  # USAspending's "grants" group (/api/v2/references/award_types/); new grants come as F001 Grant / F002 Cooperative Agreement since October 2026
 CONTRACT_CODES = ["A", "B", "C", "D"]
 
 GRANT_FIELDS = [
@@ -84,7 +89,7 @@ GRANT_FIELDS = [
     "Description", "Award Type", "Start Date", "End Date",
     "Awarding Agency", "Awarding Sub Agency",
     "Funding Agency", "Funding Sub Agency",
-    "Recipient Location State Code",
+    "Recipient Location",              # an object; only its state_code is kept (_keep_recipient_state)
     "Place of Performance State Code", "Place of Performance Zip5",
     "CFDA Number", "Last Modified Date", "generated_internal_id",
 ]
@@ -97,11 +102,25 @@ CONTRACT_FIELDS = [
     "Start Date", "End Date",
     "Awarding Agency", "Awarding Sub Agency",
     "Funding Agency", "Funding Sub Agency",
-    "Recipient Location State Code",
+    "Recipient Location",              # an object; only its state_code is kept (_keep_recipient_state)
     "Place of Performance State Code",
     "NAICS Code", "NAICS Description", "Last Modified Date",
     "generated_internal_id",
 ]
+
+
+def _keep_recipient_state(rec):
+    """Store the recipient's state under the flat key 05_build_database.py reads ("Recipient Location State Code",
+    05:6823), and drop the rest of the "Recipient Location" object.
+
+    spending_by_award returns the flat field "Recipient Location State Code" as null (0 of 2,284,437 stored rows carry
+    it); the state comes inside the "Recipient Location" object as state_code (measured 2026-11-17, receipts
+    working-docs/receipts/2026-11-17_red_1e9b12f1_recipient_location_state/). The object also holds the recipient's
+    street address, ZIP+4 and county, which DataDawn doesn't serve, so they are dropped before anything is written
+    (relay datadawn red #31 item 3). A foreign recipient has no state_code: the key is stored as null."""
+    loc = rec.pop("Recipient Location", None)
+    rec["Recipient Location State Code"] = loc.get("state_code") if isinstance(loc, dict) else None
+    return rec
 
 # === Logging ===
 LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -121,6 +140,7 @@ def make_session():
     s = requests.Session()
     retry = Retry(total=3, backoff_factor=5, status_forcelist=[500, 502, 503, 504])
     s.mount("https://", HTTPAdapter(max_retries=retry))
+    s.headers.update({"User-Agent": USER_AGENT})
     return s
 
 
@@ -327,6 +347,7 @@ def fetch_stream_incremental(session, agency_label, tier, agency_name, award_typ
             # authoritative frozen value on updates; a keyset-only NEW award INSERTs with NULL FY
             # (honest gap — followup: FY-backfill via a bounded action_date pull).
             rec["_fiscal_year"] = None
+            _keep_recipient_state(rec)                    # state only; the address never reaches disk
             buf.append(rec)
             total += 1
             if len(buf) >= CHUNK_SIZE:
