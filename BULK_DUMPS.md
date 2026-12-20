@@ -44,7 +44,6 @@ DataDawn is still being built. We're finding and fixing problems in the data as 
 > resolving to the same bytes. These carry the extra rows:
 > - `monthly/2026-09/`, `monthly/2026-10/` and `monthly/2026-11/` (monthly archives, retained);
 > - the legacy weeklies `2026-W34/`, `2026-W35/` and `2026-W36/` (kept, not citable);
-> - the first `2026-W47` weekly, kept at `weekly/2026-W47_20261116T221744Z/` when that week was published a second time, until it is deleted 28 days after it was kept;
 > - the weeklies up to `weekly/2026-W46/`, until each is deleted 28 days after upload.
 >
 > To check a copy you hold, run
