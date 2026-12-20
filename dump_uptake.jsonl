@@ -12,3 +12,5 @@
 {"week_id":"2026-W47","qualifying_downloads":110,"checked_at":"2026-11-22T13:40:06Z","method":"dumps_uptake_probe --emit, artifact .db.gz requests (zone dataset; blind to S3-API access)"}
 {"week_id":"2026-W48","qualifying_downloads":110,"checked_at":"2026-11-29T13:40:08Z","method":"dumps_uptake_probe --emit, artifact .db.gz requests (zone dataset; blind to S3-API access)"}
 {"week_id":"2026-W49","qualifying_downloads":120,"checked_at":"2026-12-06T13:40:08Z","method":"dumps_uptake_probe --emit, artifact .db.gz requests (zone dataset; blind to S3-API access)"}
+{"week_id":"2026-W50","qualifying_downloads":null,"checked_at":"2026-12-14T16:10:30Z","method":"not measured: the Sunday job did not run (planned maintenance, 2026-12-13 to 12-14)","measured":false}
+{"week_id":"2026-W51","qualifying_downloads":90,"checked_at":"2026-12-20T13:40:07Z","method":"dumps_uptake_probe --emit, artifact .db.gz requests (zone dataset; blind to S3-API access)"}
