@@ -352,7 +352,7 @@ Current committee assignments.
 
 #### `roll_call_votes` -- 26,359 rows
 
-Congressional roll call votes (101st--119th Congress, 1989--present).
+Congressional roll call votes (106th--119th Congress, 1999--present).
 
 | Column | Type | Description |
 |--------|------|-------------|
