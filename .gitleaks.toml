@@ -16,12 +16,21 @@ title = "Credential-class ruleset"
 [extend]
 useDefault = true
 
-[allowlist]
+[[allowlists]]
 description = "Carve-outs"
 paths = [
   '''\.gitleaks\.toml$''',
   '''\.git/''',
 ]
+
+[[allowlists]]
+description = "03's PASS1_KEY_NAMES tuple: generic-api-key reads a config key NAME as the secret (regulations_gov_api_key, _2 to _5); only that exact name, only for that rule, only in scripts/03_regs_gov_comments.py"
+targetRules = ["generic-api-key"]
+# AND: a finding is passed only when its path AND its secret both match (gitleaks' default, OR, passes either).
+condition = "AND"
+paths = ['''(^|/)scripts/03_regs_gov_comments\.py$''']
+regexTarget = "secret"
+regexes = ['''^regulations_gov_api_key(_[2-5])?$''']
 
 [[rules]]
 id = "dd-data-gov-api-key"
