@@ -148,7 +148,10 @@ regexes = ['''.+EXAMPLE$''']
 [[rules]]
 id = "dd-private-key-pem"
 description = "PEM private key: the BEGIN line, then at least one key-body line (40+ base64 characters), after any blank lines, encryption header lines, escaped line breaks (one or two backslashes), quotes and the punctuation code puts between lines (# > + , ; ( [). No END line needed, so a truncated key is still refused; a header quoted alone in prose passes"
-regex = '''-----BEGIN\s+(RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED |)PRIVATE\s+KEY-----(?:\s|\\{1,2}[rn]|["'#>+,;(\[]|[A-Za-z-]+:[^\n\\]*)*?[A-Za-z0-9+/]{40,}'''
+# The secret is the key's first body line (group 1), so --redact hides it and gitleaks' built-in allowlist, which passes
+# any secret holding the word "false", never reads the header lines. Test: selftest_redact_hides_key.py
+regex = '''-----BEGIN\s+(?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED |)PRIVATE\s+KEY-----(?:\s|\\{1,2}[rn]|["'#>+,;(\[]|[A-Za-z-]+:[^\n\\]*)*?([A-Za-z0-9+/]{40,})'''
+secretGroup = 1
 keywords = ["BEGIN", "PRIVATE KEY"]
 tags = ["credential", "private-key"]
 
