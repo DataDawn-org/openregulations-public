@@ -4,6 +4,16 @@ Public changelog for the OpenRegs database and serving layer at `regs.datadawn.o
 
 ---
 
+## 2026-12-24 — White House (OIRA) meetings on organization pages: the old counts were people, not meetings
+
+The "OIRA meetings" number on organization pages counted each person listed as attending, not each meeting. If three people from an organization went to one meeting, the page said three meetings and listed that meeting three times. Each meeting is now counted once and shown on one row.
+
+About half of the pages that show meetings had a number that was too high: 855 of 1,719. For example, the Environmental Defense Fund's page said 238 meetings; it is 91. If you quoted one of these numbers from an organization page before this date, please check it again.
+
+The data itself was right and hasn't changed. In the database, `oira_meetings` has one row for each meeting, and `oira_meeting_attendees` has one row for each person listed at a meeting. To count an organization's meetings, count distinct `meeting_id` values. Check for other spellings of the organization's name first.
+
+---
+
 ## 2026-09-06 — Comment deadlines: one-day overstatement, and a filter that kept closed dockets
 
 ### Summary
