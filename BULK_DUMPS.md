@@ -59,7 +59,7 @@ DataDawn is still being built. We're finding and fixing problems in the data as 
 | **Monthly archive** | `monthly/YYYY-MM/` | **not rotated — retained** | ✅ **cite this** |
 | Weekly snapshot | `weekly/YYYY-Www/` | 28 days, then deleted | ❌ ephemeral by design |
 | *(legacy weeklies)* | `YYYY-Www/`, no prefix | kept indefinitely | ⚠ see below |
-| Manifest history | `manifest_history.jsonl` | **every week, forever** | identification only |
+| Manifest history | `manifest_history.jsonl` | **every week from 2026-W37, forever** | identification only |
 
 **Monthly archives are not rotated.** The bucket's rotation rule is scoped to the `weekly/`
 prefix and does not reach `monthly/`, so a monthly archive stays where a citation can find it.
@@ -75,9 +75,10 @@ possible extract; it is deleted 28 days after upload and **will not be there whe
 follows your citation**. The handful of legacy bare-path weeklies are an accident of an old
 layout, not a promise — do not build a citation on one.
 
-> **Why this is spelled out.** The manifest history records every weekly vintage, so you can
-> always *prove* which copy you hold. **Treat the bucket copy as a convenience mirror and the
-> public git repository as the record** — the git copy is the one with a history.
+> **Why this is spelled out.** The manifest history records every weekly vintage from 2026-W37 on
+> (the copy in this repository starts at 2026-W34), so you can always *prove* which copy you hold.
+> **Treat the bucket copy as a convenience mirror and the public git repository as the record** — the
+> git copy is the one with a history.
 > If we stopped at identification we would have built a citation trap:
 > you could demonstrate you had `2026-W37` and no one — including us — could ever obtain it
 > again. The monthly tier exists so that a citation resolves to something a reader can actually
@@ -105,10 +106,14 @@ If curl ever stops at once with "Cannot resume", run the same command again; you
 
     sha256sum openregs.db.gz
 
-Match that against `manifest_history.jsonl` — one JSON line per week, cumulative, never pruned:
+Match that against `manifest_history.jsonl` — one JSON line for each publication (2026-W47 and 2026-W51
+have two), cumulative, never pruned:
 
     curl -s https://dumps.datadawn.org/manifest_history.jsonl \
       | grep -F "<your sha256>"
+
+The site's copy starts at 2026-W37. If your file is from 2026-W34, W35 or W36, search
+`manifest_history.jsonl` in this repository instead. Neither copy covers weeks before 2026-W34.
 
 **This works even for a weekly vintage whose files are long gone.** Identification and
 availability are different things here: we can always tell you *what* you hold, because the
@@ -119,10 +124,11 @@ what a monthly archive is for.
 ## Layout
 
     manifest.json                 current pointer — the most recent weekly
-    (pre-2026-09 entries in manifest_history.jsonl predate the prefix restructure
-     and used a FLAT layout: <week_id>/ rather than weekly/<week_id>/. The sha256
-     identifies them either way; only the URL shape changed.)
-    manifest_history.jsonl        every week ever published (cumulative)
+    (the entries for 2026-W34 to 2026-W36, which only this repository's copy holds,
+     predate the prefix restructure and used a FLAT layout: <week_id>/ rather than
+     weekly/<week_id>/. The sha256 identifies them either way; only the URL shape changed.)
+    manifest_history.jsonl        every week from 2026-W37 on
+                                  (the copy in this repository starts at 2026-W34)
     manifests/<week_id>.json      per-week manifest, kept outside the reaped prefix
     monthly/YYYY-MM/              MONTHLY ARCHIVE — not rotated, cite these
     weekly/YYYY-Www/              weekly — deleted 28 days after upload
