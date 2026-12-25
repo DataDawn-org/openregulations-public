@@ -76,11 +76,14 @@ jobs:
           # add a line (a merge, or a commit that only deletes or only touches binary files, need not be counted).
           # gitleaks hands each word of --log-opts to git log, so git gives it each commit's own text whatever the
           # runner's config or the change's .gitattributes say: --no-color, --no-textconv, and --text (a NUL byte or a
-          # -diff attribute otherwise shows gitleaks "Binary files differ")
+          # -diff attribute otherwise shows gitleaks "Binary files differ").
+          # --diff-merges=remerge: git log otherwise shows nothing for a merge commit, so a key put in while merging went
+          # unseen. With it git shows what the merge holds beyond git's own merge of the same branches; what the branches
+          # brought in is read in their own commits, so an ordinary merge of main adds nothing here.
           set +e
           gitleaks detect \
             --config /tmp/rules.toml \
-            --log-opts="--no-color --no-textconv --text ${range}" \
+            --log-opts="--no-color --no-textconv --text --diff-merges=remerge ${range}" \
             --redact \
             --ignore-gitleaks-allow \
             --no-banner \
@@ -92,8 +95,14 @@ jobs:
           if [ "$gl" -ne 0 ]; then
             exit "$gl"
           fi
-          if ! numstat=$(git log --no-color --no-textconv --no-ext-diff --format='commit %H' --numstat ${range}); then
+          if ! numstat=$(git log --no-color --no-textconv --no-ext-diff --diff-merges=remerge --format='commit %H %P' --numstat ${range}); then
             echo "::error::Could not read the commits in ${range} to check gitleaks' count against them."
+            exit 1
+          fi
+          # git can't show what a merge of three or more branches adds, so gitleaks never sees it
+          many=$(printf '%s\n' "$numstat" | awk '/^commit / && NF > 4 { n++ } END { print n + 0 }')
+          if [ "$many" -gt 0 ]; then
+            echo "::error::${many} commit(s) in ${range} merge three or more branches at once, and git can't show this scan what such a merge adds. Merge the branches one at a time."
             exit 1
           fi
           floor=$(printf '%s\n' "$numstat" | awk -F'\t' '/^commit / { c = $0; next } $1 ~ /^[0-9]+$/ && $1 > 0 && !(c in s) { s[c] = 1; n++ } END { print n + 0 }')
