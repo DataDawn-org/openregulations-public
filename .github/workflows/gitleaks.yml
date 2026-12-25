@@ -43,12 +43,30 @@ jobs:
             base="${{ github.event.before }}"
             head="${{ github.sha }}"
           fi
-          # a new branch (all-zero before) or a base this clone cannot see: scan the pushed commit itself
+          # a push to a new branch (all-zero before), or one whose before this clone cannot see: scan the pushed commit itself
           if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ] \
              || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            if [ "${{ github.event_name }}" = "pull_request" ]; then
+              echo "::error::Could not read the pull request's base commit, so there are no rules from before the change to check it by."
+              exit 1
+            fi
             range="-1 ${head}"
+            before="${head}^"
           else
             range="${base}..${head}"
+            before="${base}"
+          fi
+          # The rules are those from before the change, so a change cannot loosen the check it goes through itself.
+          # To change the rules: a pull request that changes .gitleaks.toml is checked by the old rules, and the new ones
+          # apply from the next change on. A file that needs a new exception comes in a second pull request, after it.
+          if ! git show "${before}:.gitleaks.toml" > /tmp/rules.toml || [ ! -s /tmp/rules.toml ]; then
+            echo "::error::Could not read .gitleaks.toml from before the change, so there are no rules to check it by."
+            exit 1
+          fi
+          # gitleaks drops every finding listed in a .gitleaksignore in the folder it runs in, whatever --config says
+          if [ -e .gitleaksignore ] || [ -L .gitleaksignore ]; then
+            echo "::error::The change holds a .gitleaksignore, which would hide findings from this scan. Remove it; an exception goes into .gitleaks.toml, in a pull request of its own."
+            exit 1
           fi
           # --redact masks matched values in output (Actions logs are public + retained)
           # --ignore-gitleaks-allow: a "gitleaks:allow" comment in the change does not hide its line from this scan
@@ -61,7 +79,7 @@ jobs:
           # -diff attribute otherwise shows gitleaks "Binary files differ")
           set +e
           gitleaks detect \
-            --config .gitleaks.toml \
+            --config /tmp/rules.toml \
             --log-opts="--no-color --no-textconv --text ${range}" \
             --redact \
             --ignore-gitleaks-allow \
@@ -97,4 +115,5 @@ jobs:
         run: |
           echo "::error::The credential-class scan failed on the added commits (${{ github.event_name }}): gitleaks flagged credential-shape content, or its own count did not show it read them (the scan step's ::error:: line says which)."
           echo "Run locally to see redacted details: gitleaks protect --staged --config .gitleaks.toml --redact"
+          echo "If the finding is wrong: put an exception into .gitleaks.toml in a pull request of its own and merge it first, then run this one again on the new main."
           echo "Identity-marker scan is handled separately by leak-scan.yml."
