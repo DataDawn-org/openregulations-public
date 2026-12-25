@@ -51,6 +51,7 @@ jobs:
             range="${base}..${head}"
           fi
           # --redact masks matched values in output (Actions logs are public + retained)
+          # --ignore-gitleaks-allow: a "gitleaks:allow" comment in the change does not hide its line from this scan
           # --log-opts scopes the scan to the commits this PR or push added
           # gitleaks exits 0 having read nothing when git can't give it the range's patches, so the step also checks
           # gitleaks' own count: exactly one "N commits scanned" line, with N at least the commits in the range that
@@ -63,6 +64,7 @@ jobs:
             --config .gitleaks.toml \
             --log-opts="--no-color --no-textconv --text ${range}" \
             --redact \
+            --ignore-gitleaks-allow \
             --no-banner \
             --report-format json \
             --report-path /tmp/leaks.json > /tmp/gitleaks.out 2>&1
