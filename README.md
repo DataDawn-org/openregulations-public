@@ -143,7 +143,7 @@ All pages use the same DataDawn dark theme and share a common `shared.js` utilit
 - Free, public, no API key needed.
 
 **Senate Lobbying Disclosure Act (LDA)**
-- URL: https://lda.senate.gov/api/
+- URL: https://lda.gov/api/
 - Requires a free API key.
 - Lobbying filings, lobbyists, activities by issue area, contributions.
 - Coverage: 1999–present.
@@ -229,7 +229,7 @@ pip install requests
 **API keys**:
 1. **Regulations.gov**: Register at https://open.gsa.gov/api/regulationsgov/ (free, instant).
 2. **Congress.gov**: Sign up at https://api.congress.gov/sign-up/ (free, instant).
-3. **Senate LDA** (lobbying): Register at https://lda.senate.gov/api/ (free).
+3. **Senate LDA** (lobbying): Register at https://lda.gov/api/ (free).
 4. Save all keys in `scripts/config.json`:
    ```json
    {
