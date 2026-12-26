@@ -4,6 +4,20 @@ Public changelog for the OpenRegs database and serving layer at `regs.datadawn.o
 
 ---
 
+## 2026-12-26 — Organizations that comment and lobby: the agency numbers were wrong
+
+The "Commenter-Lobby Overlap" page lists organizations that comment on federal rules and whose names also appear as lobbying clients. For each one it says how many agencies the organization wrote to. That number was wrong for 4,038 of the 4,235 names in its table: 3,820 showed no agencies at all, and nearly all the others showed too few. Earthjustice's said 4; it is 36. The U.S. Chamber of Commerce's said 2; it is 25.
+
+The 415 names that did show a number, Earthjustice among them, also failed to open when you clicked on them. They open now.
+
+The page also listed only 998 of its 4,172 organizations, so "Highest Income" left out 26 of the 50 that had the most. It lists all of them now.
+
+If you used the `agencies_commented` column of `commenter_lobby_overlap` before this date, please check it again. The other columns haven't changed.
+
+The number covers the comments whose details we hold, not every comment on regulations.gov, so an organization may have written to more agencies than it says.
+
+---
+
 ## 2026-12-24 — White House (OIRA) meetings on organization pages: the old counts were people, not meetings
 
 The "OIRA meetings" number on organization pages counted each person listed as attending, not each meeting. If three people from an organization went to one meeting, the page said three meetings and listed that meeting three times. Each meeting is now counted once and shown on one row.
