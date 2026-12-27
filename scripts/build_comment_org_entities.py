@@ -282,6 +282,8 @@ def build_gated(conn: sqlite3.Connection, go_path: Path = GO_PATH, log=print) ->
     conn.execute("CREATE TABLE main.comment_org_entities AS SELECT * FROM snap.comment_org_entities")
     conn.execute("DETACH DATABASE snap")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_coe_entity ON comment_org_entities(entity_id)")
+    # CREATE TABLE AS keeps no key: without this index the docket comment list compares every comment with every name.
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_coe_name ON comment_org_entities(name_key)")
     conn.commit()
     got = table_hash(conn)
     want = gate.get('sha256', '')

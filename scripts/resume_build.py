@@ -92,11 +92,12 @@ def build_remaining_summary_tables(conn):
         SELECT
             cd.organization,
             COUNT(DISTINCT cd.id) AS comments_filed,
-            COUNT(DISTINCT cd.gov_agency) AS agencies_commented,
+            COUNT(DISTINCT COALESCE(NULLIF(c.agency_id, ''), SUBSTR(cd.id, 1, INSTR(cd.id, '-') - 1))) AS agencies_commented,
             lc.lobby_filings,
             lc.total_lobby_income,
             lc.lobby_issues
         FROM comment_details cd
+        LEFT JOIN comments c ON c.id = cd.id
         JOIN _tmp_lobby_clients lc ON UPPER(TRIM(cd.organization)) = lc.norm_name
         WHERE cd.organization IS NOT NULL AND cd.organization != ''
         GROUP BY UPPER(TRIM(cd.organization))
@@ -151,31 +152,9 @@ def build_remaining_summary_tables(conn):
     conn.commit()
     log.info(f"  speeches_near_trades: {conn.execute('SELECT COUNT(*) FROM speeches_near_trades').fetchone()[0]:,} rows")
 
-    # 5. committee_donor_summary
-    log.info("Building committee_donor_summary...")
-    conn.execute("DROP TABLE IF EXISTS committee_donor_summary")
-    conn.execute("""
-        CREATE TABLE committee_donor_summary AS
-        SELECT c.name AS committee_name, cm.full_name AS member_name,
-            cm.party, cm.state, cm.bioguide_id,
-            fc.cmte_nm AS donor_committee, fc.cmte_id AS donor_cmte_id,
-            SUM(fcon.transaction_amt) AS total_donated,
-            COUNT(*) AS contribution_count
-        FROM committee_memberships cmem
-        JOIN committees c ON cmem.committee_id = c.committee_id
-        JOIN congress_members cm ON cmem.bioguide_id = cm.bioguide_id
-        JOIN fec_candidate_crosswalk xw ON xw.bioguide_id = cm.bioguide_id
-        JOIN fec_contributions fcon ON fcon.cand_id = xw.fec_candidate_id
-        JOIN fec_committees fc ON fc.cmte_id = fcon.cmte_id
-        WHERE cm.is_current = 1
-        GROUP BY cmem.committee_id, cmem.bioguide_id, fcon.cmte_id
-        HAVING total_donated >= 10000
-        ORDER BY total_donated DESC
-    """)
-    conn.execute("CREATE INDEX idx_cds_member ON committee_donor_summary(bioguide_id)")
-    conn.execute("CREATE INDEX idx_cds_committee ON committee_donor_summary(committee_name)")
-    conn.commit()
-    log.info(f"  committee_donor_summary: {conn.execute('SELECT COUNT(*) FROM committee_donor_summary').fetchone()[0]:,} rows")
+    # 5. (was committee_donor_summary) Not built here: this script writes straight into the served openregs.db, and the
+    #    table is no longer served (decision 271, relay datadawn green #6 item 1). 05_build_database.py builds it into
+    #    its local-only database (build_committee_donor_summary_local_only), and criticality.json declares it absent.
 
     # 6. committee_trade_conflicts
     log.info("Building committee_trade_conflicts...")
@@ -363,7 +342,6 @@ def print_stats(conn):
         ("commenter_lobby_overlap", "Commenter-lobbyist overlap"),
         ("lobbying_bill_summary", "Lobbying bill summary"),
         ("speeches_near_trades", "Speeches near trades"),
-        ("committee_donor_summary", "Committee donor summary"),
         ("committee_trade_conflicts", "Committee trade conflicts"),
         ("revolving_door", "Revolving door"),
     ]
