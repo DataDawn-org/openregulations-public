@@ -29,7 +29,7 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import requests
@@ -42,6 +42,10 @@ import feed_hc  # noqa: E402  (the bills feed's health check: decisions_log §59
 # === Configuration ===
 API_BASE = "https://api.congress.gov/v3"
 GOVINFO_BASE = "https://www.govinfo.gov/bulkdata/BILLSTATUS"
+# The declared agent: decisions_log §419 A1's string (the owner's 166), on every outside fetch (owner queue 1721; relay
+# datadawn green #28). A source that refuses it stops the fetch and goes to the agency through the owner, never back to
+# an old or browser string (§419's term; §1050).
+USER_AGENT = "Mozilla/5.0 (compatible; DataDawn/1.0; +https://datadawn.org)"
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 OUTPUT_DIR = PROJECT_DIR / "congress_gov"
 LOG_DIR = PROJECT_DIR / "logs"
@@ -58,9 +62,26 @@ BILL_TYPES = ["hr", "s", "hjres", "sjres", "hconres", "sconres", "hres", "sres"]
 # Current congress number (119th: 2025-2027)
 CURRENT_CONGRESS = 119
 
-# The bills feed's health check tolerates this many fetch failures a run: Congress.gov lists a few current-Congress
-# bills that have no BILLSTATUS file on govinfo, and they fail every run (6 on 2026-10-27: 119-hr-6, 9, 11, 13, 16, 19).
-BILLS_ALLOWED_ERRORS = 25
+# The bills feed's health check tolerates this many COUNTED fetch failures a run: 5, set by the drafting chat with
+# the counting below (relay datadawn green #2 item 3, session db103ba4, 2026-12-13; was 25 from relay datadawn green #2
+# step 3 of 2026-10, pipeline-scripts c925c05, with no ruling behind it). Under the counting, each of the nine kept runs
+# 2026-10-24 to 12-12 counts 0. The risk named with it: a week with more than five real failures turns the check red,
+# which is loud, not silent. Two kinds of failure aren't counted (row 🗓 2026-12-17 of
+# working-docs/dated_obligations_2026-10-29_green_b51ce1bf.md; relays datadawn green #50, #51 and green #1 item 3):
+#   - a reserved number: the listing and the Congress.gov bill record both title it "Reserved for ..." and the record
+#     has no text versions. govinfo has no BILLSTATUS file for one, so it fails every run (119-hr-6, 9, 11, 13, 16, 19,
+#     read 2026-12-12). Its placeholder record is kept as a detail file (reserved_placeholder()), it is still fetched
+#     every run, and its failure still blocks marking the Congress complete (queue #257).
+#   - a pending bill: the listing dates its introduction 0 to PENDING_DAYS days before the run. Measured on the nine
+#     kept runs 2026-10-24 to 12-12: all 63 new-bill failures were introduced the day before the run, and each from an
+#     earlier week was fetched the week after.
+# Everything else counts, a missing, malformed or future introduced date included. Test: selftest_09_bill_count.py.
+BILLS_ALLOWED_ERRORS = 5
+PENDING_DAYS = 7
+RESERVED_TITLE = "reserved for"
+PLACEHOLDER_KEY = "placeholderSource"   # marks a placeholder detail file; the build reads only the bill's own keys
+PLACEHOLDER_NOTE = ("Congress.gov API bill record: a reserved number with no text, for which govinfo has no BILLSTATUS "
+                    "file (09_congress_gov.py; queue #257)")
 
 # A Congress.gov listing page that fails is tried again after each of these waits (seconds). One that still fails
 # makes the listing incomplete: the saved list is kept, the bills check FAILs naming it, and the run exits 1
@@ -125,7 +146,7 @@ def create_api_session(api_key):
     retries = Retry(total=5, backoff_factor=2, status_forcelist=[429, 500, 502, 503, 504])
     session.mount("https://", HTTPAdapter(max_retries=retries))
     session.params = {"api_key": api_key, "format": "json"}
-    session.headers.update({"Accept": "application/json"})
+    session.headers.update({"Accept": "application/json", "User-Agent": USER_AGENT})
     return session
 
 
@@ -134,7 +155,7 @@ def create_bulk_session():
     session = requests.Session()
     retries = Retry(total=3, backoff_factor=1, status_forcelist=[500, 502, 503, 504])
     session.mount("https://", HTTPAdapter(max_retries=retries, pool_maxsize=BULK_WORKERS + 2))
-    session.headers.update({"User-Agent": "OpenRegs/1.0 (regulatory data project)"})
+    session.headers.update({"User-Agent": USER_AGENT})
     return session
 
 
@@ -563,6 +584,89 @@ def download_bill_via_api(api_session, congress, bill_type, number):
     return result
 
 
+# === The bills check's count: reserved numbers and pending bills (BILLS_ALLOWED_ERRORS above) ===
+
+def _today():
+    """The run's local date: the clock the pending window reads (a test replaces it)."""
+    return date.today()
+
+
+def _reserved_title(title):
+    return isinstance(title, str) and title.strip().lower().startswith(RESERVED_TITLE)
+
+
+def _age_days(introduced):
+    """Days from a listing's introducedDate (YYYY-MM-DD...) to the run's date; None when missing or not a date."""
+    if not isinstance(introduced, str) or len(introduced) < 10:
+        return None
+    try:
+        return (_today() - date.fromisoformat(introduced[:10])).days
+    except ValueError:
+        return None
+
+
+def reserved_placeholder(rec):
+    """A reserved number's placeholder, from its Congress.gov bill record, shaped like a BILLSTATUS detail file (the
+    key set of the five reserved numbers DataDawn already serves, e.g. 119-hr-2) plus PLACEHOLDER_KEY. No url: the build
+    then links congress.gov's own page, as it does for those five."""
+    sponsors = []
+    for sp in rec.get("sponsors") or []:
+        if not isinstance(sp, dict):
+            continue
+        district = sp.get("district")
+        sponsors.append({"bioguideId": sp.get("bioguideId") or "", "fullName": sp.get("fullName") or "",
+                         "firstName": sp.get("firstName") or "", "lastName": sp.get("lastName") or "",
+                         "party": sp.get("party") or "", "state": sp.get("state") or "",
+                         "district": "" if district is None else str(district)})
+    pa = rec.get("policyArea")
+    return {"number": str(rec.get("number") or ""), "type": rec.get("type") or "",
+            "congress": str(rec.get("congress") or ""), "title": rec.get("title") or "",
+            "originChamber": rec.get("originChamber") or "", "introducedDate": rec.get("introducedDate") or "",
+            "updateDate": rec.get("updateDate") or "", "constitutionalAuthorityStatement": "",
+            "policyArea": pa.get("name") if isinstance(pa, dict) else None, "sponsors": sponsors,
+            "cosponsors": [], "subjects": [], "actions": [], "summaries": [], "committees": [], "relatedBills": [],
+            PLACEHOLDER_KEY: PLACEHOLDER_NOTE}
+
+
+def _placeholder_or_absent(detail_file):
+    """True when no detail file is held, or the one held is a placeholder. A real BILLSTATUS copy, or a file that can't
+    be read, is never replaced by a placeholder."""
+    if not detail_file.exists():
+        return True
+    try:
+        with open(detail_file) as f:
+            return PLACEHOLDER_KEY in json.load(f)
+    except (OSError, ValueError):
+        return False
+
+
+def classify_failures(api_session, congress, failed, listed_by_number, congress_dir):
+    """Sort one type's failed fetches for the bills check -> (counted, reserved, pending), and keep each reserved
+    number's placeholder. One Congress.gov bill-record request per failure the listing titles "Reserved for ...";
+    none for any other failure."""
+    counted = reserved = pending = 0
+    for bt, num, _bid in failed:
+        item = listed_by_number.get(num) or {}
+        if _reserved_title(item.get("title")):
+            data = api_get(api_session, f"{API_BASE}/bill/{congress}/{bt}/{num}")
+            rec = data.get("bill") if isinstance(data, dict) else None
+            if isinstance(rec, dict) and _reserved_title(rec.get("title")) and not rec.get("textVersions"):
+                reserved += 1
+                detail_file = congress_dir / f"{bt}_{num}.json"
+                if _placeholder_or_absent(detail_file):
+                    tmp = congress_dir / f".{bt}_{num}.json.tmp"
+                    with open(tmp, "w") as f:
+                        json.dump(reserved_placeholder(rec), f, indent=2)
+                    os.replace(tmp, detail_file)
+                continue
+        age = _age_days(item.get("introducedDate"))
+        if age is not None and 0 <= age <= PENDING_DAYS:
+            pending += 1
+        else:
+            counted += 1
+    return counted, reserved, pending
+
+
 # === Phase 3: Orchestrate download ===
 
 def download_congress(api_session, bulk_session, congress, state, facts=None):
@@ -600,6 +704,9 @@ def download_congress(api_session, bulk_session, congress, state, facts=None):
     # Nonzero blocks the congress-complete marking below — an unmarked bill
     # behind a completed-congress skip would never be retried (#257).
     fetch_failures = 0
+    # The failures the bills check counts (current Congress only): fetch_failures less the reserved numbers and the
+    # pending bills (classify_failures(); BILLS_ALLOWED_ERRORS). The marking still uses fetch_failures.
+    counted_failures = 0
     # A failed listing also blocks the marking (purple 56fbf00a's N1): marked complete, a prior Congress would never
     # be listed again, and the bills its listing missed would never be fetched.
     listing_failed = False
@@ -669,6 +776,9 @@ def download_congress(api_session, bulk_session, congress, state, facts=None):
             log.info(f"  All {len(bills)} {bill_type.upper()} bills already processed")
             continue
 
+        listed_by_number = {b.get("number"): b for b in bills}
+        failed = []   # this type's failed fetches, (type, number, bill_id), for classify_failures()
+
         use_api = congress < MIN_BILLSTATUS_CONGRESS
         method = "Congress.gov API" if use_api else "BILLSTATUS XML"
         log.info(f"  Downloading {len(pending)} bills via {method} ({len(bills) - len(pending)} cached; "
@@ -686,6 +796,7 @@ def download_congress(api_session, bulk_session, congress, state, facts=None):
                 except Exception as e:
                     log.error(f"  Error processing {bid}: {e}")
                     fetch_failures += 1
+                    failed.append((bt, num, bid))
                     total_checked += 1
                     continue
 
@@ -705,6 +816,7 @@ def download_congress(api_session, bulk_session, congress, state, facts=None):
                         batch_completed.append(bid)
                 else:
                     fetch_failures += 1
+                    failed.append((bt, num, bid))
                     log.warning(f"  {bid}: fetch failed or degenerate — not marked, will retry")
                 total_checked += 1
 
@@ -731,6 +843,7 @@ def download_congress(api_session, bulk_session, congress, state, facts=None):
                     except Exception as e:
                         log.error(f"  Error processing {bid}: {e}")
                         fetch_failures += 1
+                        failed.append((bt, num, bid))
                         continue
 
                     # Same gate as the API path: never mark on a failed or
@@ -748,6 +861,7 @@ def download_congress(api_session, bulk_session, congress, state, facts=None):
                             batch_completed.append(bid)
                     else:
                         fetch_failures += 1
+                        failed.append((bt, num, bid))
                         log.warning(f"  {bid}: fetch failed or degenerate — not marked, will retry")
                     total_checked += 1
 
@@ -766,6 +880,14 @@ def download_congress(api_session, bulk_session, congress, state, facts=None):
                      f"list (govinfo BILLSTATUS lag); retried next run")
         if facts is not None:
             facts["behind"] = facts.get("behind", 0) + still_behind
+            if failed:
+                c, rsv, pnd = classify_failures(api_session, congress, failed, listed_by_number, congress_dir)
+                counted_failures += c
+                facts["reserved"] = facts.get("reserved", 0) + rsv
+                facts["pending"] = facts.get("pending", 0) + pnd
+                log.info(f"  {bill_type.upper()}: {len(failed)} failed fetch(es): {c} counted by the bills check; "
+                         f"not counted: {rsv} reserved number(s) with no text, {pnd} introduced within {PENDING_DAYS} "
+                         f"days")
 
     # Mark congress as completed — only after a failure-free run. An unmarked
     # (failed/pending) bill behind a completed-congress skip would never be
@@ -782,7 +904,7 @@ def download_congress(api_session, bulk_session, congress, state, facts=None):
 
     log.info(f"Congress {congress} complete: {total_relevant} bills saved from {total_checked} checked")
     if facts is not None:
-        facts["errors"] = facts.get("errors", 0) + fetch_failures
+        facts["errors"] = facts.get("errors", 0) + counted_failures
     return total_relevant
 
 
@@ -866,7 +988,10 @@ def main():
         facts["allowed_errors"] = BILLS_ALLOWED_ERRORS
         facts["added"] = grand_total
         facts["note"] = (f"{facts.pop('behind', 0)} re-fetched copies still older than Congress.gov's list (govinfo "
-                         f"lag, retried next run); errors allowed: bills Congress.gov lists with no BILLSTATUS file")
+                         f"lag, retried next run); not counted: {facts.pop('reserved', 0)} reserved numbers with no "
+                         f"text (placeholder kept, fetched again next run), {facts.pop('pending', 0)} pending bills "
+                         f"(introduced within {PENDING_DAYS} days, not yet on govinfo); errors allowed: other fetch "
+                         f"failures, each retried next run")
         if LISTING_FAILURES:
             facts["incomplete"] = list(LISTING_FAILURES)
         feed_hc.report("bills", facts, log=log.info)

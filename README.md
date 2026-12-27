@@ -107,7 +107,7 @@ The live instance includes 24 interactive explore pages at `regs.datadawn.org/ex
 | Most Lobbied Bills | `/explore/lobbied-bills.html` | Bills with most lobbying activity |
 | The Revolving Door | `/explore/revolving-door.html` | Former members who became lobbyists |
 | CBO Cost Estimates | `/explore/cbo.html` | CBO cost estimates linked to legislation |
-| FARA Hearings Overlap | `/explore/fara-hearings.html` | Foreign agents who testified at congressional hearings |
+| FARA Hearings Overlap | `/explore/fara-hearings.html` | Organizations whose name is both in the foreign-agent register and on a hearing's witness list |
 | Meta Search | `/explore/search.html` | Cross-dataset search across all tables and explore pages |
 | Treaties | `/explore/treaties.html` | Treaty metadata, countries, Senate actions |
 

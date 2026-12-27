@@ -1,8 +1,8 @@
 {
   "title": "OpenRegs \u2014 Federal Regulatory Data",
   "description_html": "<p>Federal regulatory data from the Federal Register API and Regulations.gov. Includes Federal Register documents, regulatory dockets, documents, and public comments with full-text search.</p><p>Built by <a href=\"https://datadawn.org\">DataDawn</a>.</p>",
-  "license": "Public Domain (U.S. Government data)",
-  "license_url": "https://www.regulations.gov/faq",
+  "license": "Public records; DataDawn claims no copyright in them",
+  "license_url": "https://datadawn.org/terms#licensing",
   "source": "U.S. government sources, plus a few identifier registries; each is listed on the methodology page",
   "source_url": "https://datadawn.org/methodology#data",
   "permissions": {
@@ -21,7 +21,7 @@
     "openregs": {
       "tables": {
         "committee_trade_counts": {
-          "description_html": "<p class=\"dd-notice\">By federal law, these financial disclosure reports may not be used for commercial purposes (news reporting excepted), to decide anyone's credit, or to ask for money. Details: <a href=\"https://datadawn.org/terms#licensing\">https://datadawn.org/terms#licensing</a></p>"
+          "description_html": "Committee memberships here are rebuilt each week from the House Clerk's member data and the Senate's committee membership files; a week whose files fail the loader's checks keeps the last good list. <p class=\"dd-notice\">By federal law, these financial disclosure reports may not be used for commercial purposes (news reporting excepted), to decide anyone's credit, or to ask for money. Details: <a href=\"https://datadawn.org/terms#licensing\">https://datadawn.org/terms#licensing</a></p>"
         },
         "member_stats": {
           "columns": {
@@ -29,7 +29,7 @@
           }
         },
         "committee_trade_conflicts": {
-          "description_html": "<p class=\"dd-notice\">By federal law, these financial disclosure reports may not be used for commercial purposes (news reporting excepted), to decide anyone's credit, or to ask for money. Details: <a href=\"https://datadawn.org/terms#licensing\">https://datadawn.org/terms#licensing</a></p>"
+          "description_html": "Committee memberships here are rebuilt each week from the House Clerk's member data and the Senate's committee membership files; a week whose files fail the loader's checks keeps the last good list. <p class=\"dd-notice\">By federal law, these financial disclosure reports may not be used for commercial purposes (news reporting excepted), to decide anyone's credit, or to ask for money. Details: <a href=\"https://datadawn.org/terms#licensing\">https://datadawn.org/terms#licensing</a></p>"
         },
         "speeches_near_trades": {
           "description_html": "<p class=\"dd-notice\">By federal law, these financial disclosure reports may not be used for commercial purposes (news reporting excepted), to decide anyone's credit, or to ask for money. Details: <a href=\"https://datadawn.org/terms#licensing\">https://datadawn.org/terms#licensing</a></p>"
@@ -50,7 +50,8 @@
             "agency_id",
             "docket_type"
           ],
-          "sort_desc": "last_modified"
+          "sort_desc": "last_modified",
+          "fts_table": "dockets_fts"
         },
         "documents": {
           "label_column": "title",
@@ -68,7 +69,7 @@
         },
         "presidential_documents": {
           "label_column": "title",
-          "description_html": "Executive Orders and Proclamations from the Federal Register. Covers EO 12890\u201314389 (1994\u2013present) with signing dates, EO numbers, and links to full text.",
+          "description_html": "Executive Orders and Proclamations from the Federal Register. Covers EO 12890\u201314444 (1994\u2013present) with signing dates, EO numbers, and links to full text.",
           "facets": [
             "document_type"
           ],
@@ -88,23 +89,26 @@
           "sort_desc": "award_amount",
           "columns": {
             "recipient_duns": "Not populated: empty on every row (checked 2026-10-19).",
-            "recipient_location_state": "Not populated: empty on every row (checked 2026-10-19).",
+            "recipient_location_state": "Being filled in: the state in the recipient's address on USAspending, added to each award as DataDawn downloads its awards from USAspending again. Until that finishes, many awards are empty here. The state_code column holds the state where the work was done, which isn't always where the recipient is.",
             "naics_code": "Not populated: empty on every row (checked 2026-10-19).",
             "naics_description": "Not populated: empty on every row (checked 2026-10-19)."
           }
         },
         "legislation": {
           "label_column": "title",
-          "description_html": "Congressional bills and resolutions from Congress.gov, filtered to policy areas relevant to environmental, health, agriculture, and wildlife regulation.",
+          "description_html": "Bills and resolutions from Congress.gov, 93rd Congress (1973) on, in all policy areas. Updated weekly for the current Congress.",
           "facets": [
             "congress",
             "bill_type",
             "policy_area"
           ],
-          "sort_desc": "introduced_date"
+          "sort_desc": "introduced_date",
+          "columns": {
+            "cosponsor_count": "Known issue: this count can be higher than the number of the bill's own cosponsors. It can count cosponsors who later withdrew. For some bills that have amendments (in the 104th Congress, and from the 108th Congress on) it also includes the amendments' cosponsors, and on any bill it counts a member who withdrew and rejoined once for each time they are listed; these last two are due to be fixed in early January 2027."
+          }
         },
         "legislation_actions": {
-          "description_html": "Legislative action history for tracked bills \u2014 committee referrals, floor votes, amendments, and presidential signatures.",
+          "description_html": "Legislative action history for tracked bills \u2014 committee referrals, floor votes, amendments, and presidential signatures. Known issue: for some bills that have amendments (in the 104th Congress, and from the 108th Congress on), this table also lists the amendments' actions as actions on the bill itself. A fix is due in early January 2027.",
           "sort_desc": "action_date"
         },
         "legislation_subjects": {
@@ -200,7 +204,7 @@
           "sort": "full_name"
         },
         "stock_trades": {
-          "description_html": "Congressional stock trading disclosures from 100% government sources. Senate: efdsearch.senate.gov (15,000+ transactions, 2012-present). House: disclosures-clerk.house.gov PTR PDFs parsed for transaction-level data (tickers, amounts, buy/sell). 60,000+ total transactions. Both chambers linked to congress_members via bioguide_id. Dates are as filed. Each row is the latest version of a trade we could link. When a filer amends or deletes an earlier disclosure and the earlier version can be matched, it moves to stock_trades_superseded, where it is kept and linked: Senate amendments by the rows they restate, from the Senate's own listing; House amendments by member, date and security (marked \"fields-inferred\" in link_method). Where no single earlier version matches, the rows stay here and link_method says so (\"tie\", \"none\", \"unpaired\", \"not-restated\"); \"amendment-tie\" marks a row an amendment may correct that we could not match to a single row, and \"deletion-tie\" a trade the filer deleted that we could not match to a single row. So about 1% of rows may repeat a trade or include a deleted one, and nearly all are flagged. filing_status gives the status as filed, description the filing's description line, and account the House filing's account where it names one, so the same trade in two accounts is two rows. A small number of older House PTR rows (scanned-PDF era, ~2014\u20132016) carry logically inconsistent dates \u2014 e.g., a disclosure date earlier than the transaction date \u2014 likely from filer error or scan-text artifacts; these are preserved as filed pending review. Transaction dates that are impossibly far in the future are blanked rather than guessed. Rows that parse with neither an amount nor a transaction type are excluded as PDF-parse artifacts (wrapped description fragments, not trades). <p class=\"dd-notice\">By federal law, these financial disclosure reports may not be used for commercial purposes (news reporting excepted), to decide anyone's credit, or to ask for money. Details: <a href=\"https://datadawn.org/terms#licensing\">https://datadawn.org/terms#licensing</a></p>",
+          "description_html": "Congressional stock trading disclosures from 100% government sources. Senate: efdsearch.senate.gov (about 14,000 transactions, 2012-present). House: disclosures-clerk.house.gov PTR PDFs parsed for transaction-level data (tickers, amounts, buy/sell). 60,000+ total transactions. Both chambers linked to congress_members via bioguide_id. Dates are as filed. Each row is the latest version of a trade we could link. When a filer amends or deletes an earlier disclosure and the earlier version can be matched, it moves to stock_trades_superseded, where it is kept and linked: Senate amendments by the rows they restate, from the Senate's own listing; House amendments by member, date and security (marked \"fields-inferred\" in link_method). Where no single earlier version matches, the rows stay here and link_method says so (\"tie\", \"none\", \"unpaired\", \"not-restated\"); \"amendment-tie\" marks a row an amendment may correct that we could not match to a single row, and \"deletion-tie\" a trade the filer deleted that we could not match to a single row. So about 1% of rows may repeat a trade or include a deleted one, and nearly all are flagged. filing_status gives the status as filed, description the filing's description line, and account the House filing's account where it names one, so the same trade in two accounts is two rows. A small number of older House PTR rows (scanned-PDF era, ~2014\u20132016) carry logically inconsistent dates \u2014 e.g., a disclosure date earlier than the transaction date \u2014 likely from filer error or scan-text artifacts; these are preserved as filed pending review. Transaction dates that are impossibly far in the future are blanked rather than guessed. Rows that parse with neither an amount nor a transaction type are excluded as PDF-parse artifacts (wrapped description fragments, not trades). Trade reports that House members file on paper aren't included: by the House Clerk's yearly indexes, that's 2,469 of 8,509 reports from 2014 to December 18, 2026. A member who files only on paper shows no trades here. <p class=\"dd-notice\">By federal law, these financial disclosure reports may not be used for commercial purposes (news reporting excepted), to decide anyone's credit, or to ask for money. Details: <a href=\"https://datadawn.org/terms#licensing\">https://datadawn.org/terms#licensing</a></p>",
           "facets": [
             "chamber",
             "transaction_type",
@@ -221,14 +225,14 @@
         },
         "committees": {
           "label_column": "name",
-          "description_html": "Congressional committees and subcommittees, as of 2026-03-03: from the congress-legislators project's committee files as DataDawn retrieved them that day; not refreshed since. Links to committee memberships.",
+          "description_html": "Congressional committees and subcommittees, rebuilt each week from the House Clerk's member data and the Senate's committee membership files; a week whose files fail the loader's checks keeps the last good list. Committee web links are carried from the congress-legislators project's committee file of 2026-03-03, only where the link still loaded. Links to committee memberships.",
           "facets": [
             "chamber"
           ],
           "sort": "name"
         },
         "committee_memberships": {
-          "description_html": "Committee membership for all members of Congress as of 2026-03-03, from the congress-legislators project's committee file as DataDawn retrieved it that day; not refreshed since. Includes titles (Chairman, Ranking Member) and party affiliation. Linked to congress_members via bioguide_id.",
+          "description_html": "Committee membership for all members of Congress, rebuilt each week from the House Clerk's member data and the Senate's committee membership files; a week whose files fail the loader's checks keeps the last good list. Senators' bioguide IDs come from the Senate's list of senators, each checked against Congress.gov. Titles are as each chamber writes them (for example Chair, Chairman, Vice Chair, Ex Officio; a plain member has none), with two changes: a House minority member ranked 1 whom the Clerk gives no title is shown as Ranking Member, and the Senate's title Ranking is written Ranking Member. The party column gives the member's side on the committee (majority or minority), not a party name. Linked to congress_members via bioguide_id.",
           "facets": [
             "title",
             "party"
@@ -236,14 +240,14 @@
           "sort": "committee_id"
         },
         "legislation_cosponsors": {
-          "description_html": "Cosponsors for tracked legislation. Distinguishes original cosponsors (signed on at introduction) from later additions. Linked to congress_members via bioguide_id.",
+          "description_html": "Cosponsors for tracked legislation. Distinguishes original cosponsors (signed on at introduction) from later additions. Linked to congress_members via bioguide_id. Known issue: for some bills that have amendments (in the 104th Congress, and from the 108th Congress on), this table also lists the amendments' cosponsors as cosponsors of the bill, so it can name members who did not cosponsor the bill itself. A fix is due in early January 2027. Cosponsors who later withdrew are listed with no sign of the withdrawal.",
           "facets": [
             "is_original_cosponsor"
           ],
           "sort_desc": "sponsorship_date"
         },
         "committee_member_trades": {
-          "description_html": "Pre-computed view: cross-reference of committee memberships with stock trades, showing what committee members are trading. <p class=\"dd-notice\">By federal law, these financial disclosure reports may not be used for commercial purposes (news reporting excepted), to decide anyone's credit, or to ask for money. Details: <a href=\"https://datadawn.org/terms#licensing\">https://datadawn.org/terms#licensing</a></p>",
+          "description_html": "Pre-computed view: cross-reference of committee memberships with stock trades, showing what committee members are trading. Committee memberships here are rebuilt each week from the House Clerk's member data and the Senate's committee membership files; a week whose files fail the loader's checks keeps the last good list. <p class=\"dd-notice\">By federal law, these financial disclosure reports may not be used for commercial purposes (news reporting excepted), to decide anyone's credit, or to ask for money. Details: <a href=\"https://datadawn.org/terms#licensing\">https://datadawn.org/terms#licensing</a></p>",
           "sort_desc": "transaction_date"
         },
         "roll_call_votes": {
@@ -276,7 +280,7 @@
         },
         "fec_candidates": {
           "label_column": "cand_name",
-          "description_html": "FEC candidate records \u2014 64,000+ candidates for federal office with party, state, office, and election cycles.",
+          "description_html": "FEC candidate records \u2014 64,000+ candidates for federal office with party, state, office, and election cycles. DataDawn has no complete table of what candidates' own campaigns raised and spent; fec_pac_summary holds only a few of them.",
           "facets": [
             "cand_office",
             "cand_pty_affiliation",
@@ -351,14 +355,14 @@
           "sort_desc": "date_stamped"
         },
         "lobbying_filings": {
-          "description_html": "Senate Lobbying Disclosure Act filings (1999\u20132026). LD-1 registrations and LD-2 quarterly activity reports. 1.9M+ filings.<p>As <a href=\"https://lda.gov/api/tos/\">LDA.gov\u2019s terms of use</a> require: \u201cSenate Office of Public Records cannot vouch for the data or analyses derived from these data after the data have been retrieved from LDA.gov.\u201d</p>",
+          "description_html": "Senate Lobbying Disclosure Act filings (1999\u20132026). LD-1 registrations and LD-2 activity reports (twice a year through 2007, quarterly since 2008). 1.9M+ filings.<p>As <a href=\"https://lda.gov/api/tos/\">LDA.gov\u2019s terms of use</a> require: \u201cSenate Office of Public Records cannot vouch for the data or analyses derived from these data after the data have been retrieved from LDA.gov.\u201d</p>",
           "facets": [
             "filing_year"
           ],
           "sort_desc": "filing_year"
         },
         "lobbying_activities": {
-          "description_html": "Lobbying activity reports by issue area. Each row is one issue area within a quarterly filing, with government entities contacted and description of lobbying activities.<p>As <a href=\"https://lda.gov/api/tos/\">LDA.gov\u2019s terms of use</a> require: \u201cSenate Office of Public Records cannot vouch for the data or analyses derived from these data after the data have been retrieved from LDA.gov.\u201d</p>",
+          "description_html": "Lobbying activity reports by issue area. Each row is one issue area within one activity report (LD-2: twice a year through 2007, quarterly since 2008), with government entities contacted and description of lobbying activities.<p>As <a href=\"https://lda.gov/api/tos/\">LDA.gov\u2019s terms of use</a> require: \u201cSenate Office of Public Records cannot vouch for the data or analyses derived from these data after the data have been retrieved from LDA.gov.\u201d</p>",
           "facets": [
             "issue_code"
           ],
@@ -458,7 +462,7 @@
         },
         "gao_reports": {
           "label_column": "title",
-          "description_html": "Government Accountability Office reports (1994\u20132008) with abstracts, legal references, and subject classifications.",
+          "description_html": "Government Accountability Office reports (1922\u2013present) with abstracts, legal references, and subject classifications.",
           "sort_desc": "date_issued"
         },
         "cbo_cost_estimates": {
@@ -479,9 +483,7 @@
           "description_html": "Organizations the IRS lists under a group exemption, from a single IRS release (<a href=\"/openregs/build_metadata/bmf_group_exemptions_release\">see its date</a>). See the methodology page.",
           "columns": {
             "group_exemption_holder_ein": "The organization whose IRS group exemption covers this one. Often a national body over its local chapters, but not necessarily a parent organization. Blank where the IRS names no holder, and for church groups for now. See the methodology page.",
-            "group_exemption_holder_name": "The organization whose IRS group exemption covers this one. Often a national body over its local chapters, but not necessarily a parent organization. Blank where the IRS names no holder, and for church groups for now. See the methodology page.",
-            "parent_ein": "Old name for the holder column, with the same value; removed in the December 19 update.",
-            "parent_name": "Old name for the holder column, with the same value; removed in the December 19 update."
+            "group_exemption_holder_name": "The organization whose IRS group exemption covers this one. Often a national body over its local chapters, but not necessarily a parent organization. Blank where the IRS names no holder, and for church groups for now. See the methodology page."
           }
         },
         "bmf_group_exemptions": {
@@ -489,10 +491,7 @@
           "columns": {
             "group_exemption_holder_ein": "The organization that holds this IRS group exemption. Blank where the IRS names no holder, and for church groups for now. See the methodology page.",
             "group_exemption_holder_name": "The organization that holds this IRS group exemption. Blank where the IRS names no holder, and for church groups for now. See the methodology page.",
-            "parent_ein": "Old name for the holder column, with the same value; removed in the December 19 update.",
-            "parent_name": "Old name for the holder column, with the same value; removed in the December 19 update.",
-            "member_count": "How many organizations the IRS lists under this group exemption, not counting the holder; 0 where it lists none.",
-            "inferred_parent_hint": "A guess at the group's parent from words its members' names share, not an IRS field; removed in the December 19 update. See the holder column."
+            "member_count": "How many organizations the IRS lists under this group exemption, not counting the holder; 0 where it lists none."
           }
         },
         "entity_aliases": {
@@ -502,7 +501,7 @@
           }
         },
         "entity_relationships": {
-          "description_html": "Links between organizations: a central organization and the organizations covered by its IRS group exemption, successor organizations from the global Legal Entity Identifier file, affiliates named in lobbying filings, and the organization each political action committee names as connected to it in FEC records. The group exemption links were made from earlier IRS releases. The holder, shown in its own column rather than in parent_entity_id, comes from the most recent IRS release DataDawn has loaded (<a href=\"/openregs/build_metadata/bmf_group_exemptions_release\">see its date</a>). That release no longer lists some of these organizations in the group they are linked to; bmf_group_members lists the ones it does name in each group, except the group's holder. Some other links have no parent_entity_id. Relationships whose source is gleif_successor come from a snapshot: the Global Legal Entity Identifier Foundation's (GLEIF's) full published file of 2026-04-18, not refreshed since.<p>For rows from LDA filings (source 'lobbying_affiliated_orgs'), as <a href=\"https://lda.gov/api/tos/\">LDA.gov\u2019s terms of use</a> require: \u201cSenate Office of Public Records cannot vouch for the data or analyses derived from these data after the data have been retrieved from LDA.gov.\u201d</p>",
+          "description_html": "Links between organizations: a central organization and the organizations covered by its IRS group exemption, and the organization each political action committee names as connected to it in FEC records. Affiliates named in lobbying filings aren't linked here; lobbying_affiliated_orgs lists their names as filed. The group exemption links were made from earlier IRS releases. The holder, shown in its own column rather than in parent_entity_id, comes from the most recent IRS release DataDawn has loaded (<a href=\"/openregs/build_metadata/bmf_group_exemptions_release\">see its date</a>). That release no longer lists some of these organizations in the group they are linked to; bmf_group_members lists the ones it does name in each group, except the group's holder. Some other links have no parent_entity_id.<p>For rows from LDA filings (source 'lobbying_affiliated_orgs'), as <a href=\"https://lda.gov/api/tos/\">LDA.gov\u2019s terms of use</a> require: \u201cSenate Office of Public Records cannot vouch for the data or analyses derived from these data after the data have been retrieved from LDA.gov.\u201d</p>",
           "columns": {
             "effective_start": "Not populated: empty on every row (checked 2026-10-19).",
             "effective_end": "Not populated: empty on every row (checked 2026-10-19).",
@@ -528,10 +527,10 @@
           "description_html": "<p>As <a href=\"https://lda.gov/api/tos/\">LDA.gov\u2019s terms of use</a> require: \u201cSenate Office of Public Records cannot vouch for the data or analyses derived from these data after the data have been retrieved from LDA.gov.\u201d</p>"
         },
         "lobbying_bill_summary": {
-          "description_html": "<p>As <a href=\"https://lda.gov/api/tos/\">LDA.gov\u2019s terms of use</a> require: \u201cSenate Office of Public Records cannot vouch for the data or analyses derived from these data after the data have been retrieved from LDA.gov.\u201d</p>"
+          "description_html": "<p>In our check of 450 links, 94 in 100 pointed to the right bill. Most of the wrong ones should point to an earlier Congress's bill with the same number, because bill numbers restart every two years.</p><p>As <a href=\"https://lda.gov/api/tos/\">LDA.gov\u2019s terms of use</a> require: \u201cSenate Office of Public Records cannot vouch for the data or analyses derived from these data after the data have been retrieved from LDA.gov.\u201d</p>"
         },
         "lobbying_bills": {
-          "description_html": "<p>As <a href=\"https://lda.gov/api/tos/\">LDA.gov\u2019s terms of use</a> require: \u201cSenate Office of Public Records cannot vouch for the data or analyses derived from these data after the data have been retrieved from LDA.gov.\u201d</p>"
+          "description_html": "<p>In our check of 450 links, 94 in 100 pointed to the right bill. Most of the wrong ones should point to an earlier Congress's bill with the same number, because bill numbers restart every two years.</p><p>As <a href=\"https://lda.gov/api/tos/\">LDA.gov\u2019s terms of use</a> require: \u201cSenate Office of Public Records cannot vouch for the data or analyses derived from these data after the data have been retrieved from LDA.gov.\u201d</p>"
         },
         "lobbying_issue_agencies": {
           "description_html": "<p>As <a href=\"https://lda.gov/api/tos/\">LDA.gov\u2019s terms of use</a> require: \u201cSenate Office of Public Records cannot vouch for the data or analyses derived from these data after the data have been retrieved from LDA.gov.\u201d</p>"
@@ -558,7 +557,10 @@
           "description_html": "The newest dated filing here is from March 29, 2026; 1 of the 231 filings carries no full date. Its newest transaction is dated March 27, 2026. Later filings are not included. <p class=\"dd-notice\">By federal law, these financial disclosure reports may not be used for commercial purposes (news reporting excepted), to decide anyone's credit, or to ask for money. Details: <a href=\"https://datadawn.org/terms#licensing\">https://datadawn.org/terms#licensing</a></p>"
         },
         "uei_registry": {
-          "description_html": "Amounts are awarded (obligated) value, not money spent, and the table holds only part of USAspending's awards.<br>The award counts, dollar totals and first and last fiscal years in this table are recalculated from the spending_awards table at every update, so they count only the awards DataDawn holds."
+          "description_html": "Amounts are awarded (obligated) value, not money spent, and the table holds only part of USAspending's awards.<br>The award counts, dollar totals and first and last fiscal years in this table are recalculated from the spending_awards table at every update, so they count only the awards DataDawn holds.<br>A recipient is linked to an organization (matched_entity_id) or a government unit (matched_gov_unit_id) only by these match_method values: created_from_uei, entity_name_state, uei_unique_conflict and gov_unit_name_state. Rows whose match_method is entity_name, entity_alias or gov_unit_name, and rows whose government unit is missing from the government_units table, keep their award counts and totals but link to no organization or government unit. An organization whose UEI appears on an entity_name or entity_alias row shows no UEI in the entities table.",
+          "columns": {
+            "state": "The state where the work under one of the recipient's awards was done, not necessarily the recipient's own state. Where the awards name several states, it shows only one."
+          }
         },
         "anchor_conflicts": {
           "description_html": "Not yet populated (0 rows, checked 2026-10-19)."
@@ -589,19 +591,19 @@
             "sort_subtotal": "Not populated: empty on every row (checked 2026-10-19).",
             "budget_obj_class": "Not populated: empty on every row (checked 2026-10-19)."
           },
-          "description_html": "This table covers January 2016 to June 2026, except July to September 2023, which is missing. Quarters the House has published after June 2026 are not included."
+          "description_html": "This table covers January 2016 to the newest quarter in its quarter column (2026Q3 means July to September 2026), except July to September 2023, which is missing. A newer quarter the House has published that isn't in that column hasn't been loaded yet."
         },
         "house_disbursements_nonpersonnel": {
-          "description_html": "This table covers January 2016 to June 2026. Quarters the House has published after June 2026 are not included."
+          "description_html": "This table covers January 2016 to the newest quarter in its quarter column (2026Q3 means July to September 2026). A newer quarter the House has published that isn't in that column hasn't been loaded yet."
         },
         "house_disbursements_personnel_agg": {
-          "description_html": "This table covers January 2016 to June 2026. Quarters the House has published after June 2026 are not included."
+          "description_html": "This table covers January 2016 to the newest quarter in its quarter column (2026Q3 means July to September 2026). A newer quarter the House has published that isn't in that column hasn't been loaded yet."
         },
         "comment_org_entities": {
           "description_html": "Commenter-to-organization matches from a snapshot dated June 11, 2026. Commenter names that first appeared after that date are not matched. A sample check found about 1 in 10 of these matches wrong, below DataDawn's 97% accuracy bar; a fix is under way."
         },
         "fec_independent_expenditures": {
-          "description_html": "Independent expenditures as published in the FEC's per-cycle independent-expenditure files, cycles 2010\u20132026. The 2024 and 2026 files are downloaded again with each monthly update; the 2026 cycle is still open, so it grows and can lag the FEC's current file. Earlier cycles are not downloaded again, so they can miss changes the FEC made after they were downloaded."
+          "description_html": "Independent expenditures as published in the FEC's per-cycle independent-expenditure files, from the 2010 cycle on. Each monthly update downloads the two newest cycles' files again, because the FEC keeps adding late filings and amendments to them, so between updates they can lag the FEC's current files. Older cycles are not downloaded again, so they can miss changes the FEC made after they were downloaded. The FEC lists an original report and each amendment to it as separate rows, and a few rows claim $100 million or more, so adding up this table overstates spending."
         }
       },
       "queries": {
@@ -764,7 +766,7 @@
         },
         "recent_legislation": {
           "title": "Recently Introduced Legislation",
-          "description": "The most recently introduced bills in our tracked policy areas.",
+          "description": "The 100 most recently introduced bills and resolutions.",
           "sql": "SELECT bill_id, congress, UPPER(bill_type) || ' ' || bill_number AS bill, title, policy_area, introduced_date, sponsor_name, sponsor_party, cosponsor_count, latest_action_text FROM legislation ORDER BY introduced_date DESC LIMIT 100"
         },
         "legislation_by_sponsor": {
@@ -937,7 +939,7 @@
         },
         "committee_members": {
           "title": "Committee Members",
-          "description": "View all members of a specific committee. Enter a committee ID (e.g., SSEV for Senate Environment, HSAG for House Agriculture).",
+          "description": "View all members of a specific committee. Enter a committee ID (e.g., SSEV for Senate Environment, HSAG for House Agriculture). Committee memberships here are rebuilt each week from the House Clerk's member data and the Senate's committee membership files; a week whose files fail the loader's checks keeps the last good list.",
           "sql": "SELECT cm.bioguide_id, cm.member_name, cm.party, cm.title AS role, cm.rank, c.name AS committee_name, c.chamber, m.state, m.is_current FROM committee_memberships cm JOIN committees c ON cm.committee_id = c.committee_id LEFT JOIN congress_members m ON cm.bioguide_id = m.bioguide_id WHERE cm.committee_id = :committee_id ORDER BY cm.rank",
           "params": {
             "committee_id": "SSEV"
@@ -945,7 +947,7 @@
         },
         "member_committees": {
           "title": "Committees for a Member",
-          "description": "See all committee assignments for a specific member. Enter bioguide_id.",
+          "description": "See all committee assignments for a specific member. Enter bioguide_id. Committee memberships here are rebuilt each week from the House Clerk's member data and the Senate's committee membership files; a week whose files fail the loader's checks keeps the last good list.",
           "sql": "SELECT c.committee_id, c.name, c.chamber, cm.title AS role, cm.rank, c.parent_committee_id, COALESCE(p.name, '') AS parent_committee FROM committee_memberships cm JOIN committees c ON cm.committee_id = c.committee_id LEFT JOIN committees p ON c.parent_committee_id = p.committee_id WHERE cm.bioguide_id = :bioguide_id ORDER BY c.chamber, c.name",
           "params": {
             "bioguide_id": "G000386"
@@ -953,13 +955,13 @@
         },
         "committee_leadership": {
           "title": "Committee Leadership",
-          "description": "Chairs and ranking members of all committees.",
+          "description": "Chairs and ranking members of all committees. Committee memberships here are rebuilt each week from the House Clerk's member data and the Senate's committee membership files; a week whose files fail the loader's checks keeps the last good list.",
           "sql": "SELECT cm.title AS role, cm.member_name, cm.party, c.name AS committee, c.chamber, cm.bioguide_id FROM committee_memberships cm JOIN committees c ON cm.committee_id = c.committee_id WHERE cm.title IN ('Chairman', 'Ranking Member', 'Chair', 'Vice Chairman', 'Vice Chair') ORDER BY c.chamber, c.name, cm.title"
         },
         "committee_trade_activity": {
           "title": "Stock Trades by Committee Members",
-          "description": "All stock trades by members of a specific committee. Enter committee ID.",
-          "description_html": "All stock trades by members of a specific committee. Enter committee ID. <p class=\"dd-notice\">By federal law, these financial disclosure reports may not be used for commercial purposes (news reporting excepted), to decide anyone's credit, or to ask for money. Details: <a href=\"https://datadawn.org/terms#licensing\">https://datadawn.org/terms#licensing</a></p>",
+          "description": "All stock trades by members of a specific committee. Enter committee ID. Committee memberships here are rebuilt each week from the House Clerk's member data and the Senate's committee membership files; a week whose files fail the loader's checks keeps the last good list.",
+          "description_html": "All stock trades by members of a specific committee. Enter committee ID. Committee memberships here are rebuilt each week from the House Clerk's member data and the Senate's committee membership files; a week whose files fail the loader's checks keeps the last good list. <p class=\"dd-notice\">By federal law, these financial disclosure reports may not be used for commercial purposes (news reporting excepted), to decide anyone's credit, or to ask for money. Details: <a href=\"https://datadawn.org/terms#licensing\">https://datadawn.org/terms#licensing</a></p>",
           "sql": "SELECT cm.member_name, cm.title AS committee_role, st.ticker, st.transaction_type, st.transaction_date, st.amount_range, st.asset_description FROM committee_memberships cm JOIN stock_trades st ON cm.bioguide_id = st.bioguide_id WHERE cm.committee_id = :committee_id AND st.ticker IS NOT NULL AND st.ticker != '' ORDER BY st.transaction_date DESC LIMIT 500",
           "params": {
             "committee_id": "SSEV"
@@ -975,7 +977,7 @@
         },
         "most_prolific_cosponsors": {
           "title": "Most Prolific Cosponsors",
-          "description": "Members who cosponsor the most bills in our tracked policy areas.",
+          "description": "The 100 members with the most entries in the legislation_cosponsors table, 93rd Congress (1973) on.",
           "sql": "SELECT lc.bioguide_id, cm.full_name, cm.party, cm.state, cm.chamber, COUNT(*) AS bills_cosponsored, SUM(CASE WHEN lc.is_original_cosponsor THEN 1 ELSE 0 END) AS original_cosponsors FROM legislation_cosponsors lc LEFT JOIN congress_members cm ON lc.bioguide_id = cm.bioguide_id GROUP BY lc.bioguide_id ORDER BY bills_cosponsored DESC LIMIT 100"
         },
         "bipartisan_bills": {
@@ -1052,7 +1054,7 @@
         },
         "explore_lobbying_client": {
           "title": "Explore: Lobbying Client Search",
-          "description": "Search lobbying clients by name with total spending and firm counts. Scope: LD-2 quarterly activity reports (filing_type GLOB '[1234Q]*'). To include LD-203 contribution reports, remove the filing_type filter. As LDA.gov\u2019s terms of use (https://lda.gov/api/tos/) require: \u201cSenate Office of Public Records cannot vouch for the data or analyses derived from these data after the data have been retrieved from LDA.gov.\u201d",
+          "description": "Search lobbying clients by name with total spending and firm counts. Scope: LD-2 quarterly activity reports (filing_type GLOB '[1234Q]*'), the form used since 2008. Before that the same reports were filed twice a year (filing types starting with M or Y); they aren't counted here. As LDA.gov\u2019s terms of use (https://lda.gov/api/tos/) require: \u201cSenate Office of Public Records cannot vouch for the data or analyses derived from these data after the data have been retrieved from LDA.gov.\u201d",
           "sql": "SELECT f.client_name, CAST(SUM(f.income_amount) AS INTEGER) AS total_income, COUNT(DISTINCT f.registrant_name) AS firm_count, COUNT(*) AS filing_count, MIN(f.filing_year) AS year_from, MAX(f.filing_year) AS year_to FROM lobbying_filings f WHERE f.client_name LIKE '%' || :name || '%' AND f.filing_type GLOB '[1234Q]*' AND f.income_amount > 0 GROUP BY f.client_name ORDER BY total_income DESC LIMIT 50",
           "params": [
             "name"
@@ -1152,9 +1154,9 @@
           "sql": "SELECT congress, COUNT(*) AS total, SUM(CASE WHEN status = 'Confirmed' THEN 1 ELSE 0 END) AS confirmed, SUM(CASE WHEN status = 'Withdrawn' THEN 1 ELSE 0 END) AS withdrawn, SUM(CASE WHEN status = 'Returned' THEN 1 ELSE 0 END) AS returned, SUM(CASE WHEN status = 'Rejected' THEN 1 ELSE 0 END) AS rejected, ROUND(100.0 * SUM(CASE WHEN status = 'Confirmed' THEN 1 ELSE 0 END) / COUNT(*), 1) AS confirm_pct FROM nominations GROUP BY congress ORDER BY congress"
         },
         "top_hearing_witnesses": {
-          "title": "Most Frequent Hearing Witnesses",
-          "description": "Witnesses who have appeared at the most congressional hearings, with their organization and date range.",
-          "sql": "SELECT hw.name, hw.organization, COUNT(DISTINCT hw.package_id) AS hearings_count, MIN(h.date_issued) AS first_appearance, MAX(h.date_issued) AS last_appearance FROM hearing_witnesses hw JOIN hearings h ON hw.package_id = h.package_id WHERE hw.name != '' GROUP BY hw.name HAVING hearings_count >= 3 ORDER BY hearings_count DESC LIMIT 100"
+          "title": "Most Frequent Hearing Witnesses, Counted by Name and Organization",
+          "description": "Witnesses at congressional hearings, ranked by how many hearings list one name with one organization as the hearing record prints them, with the dates of the first and last hearing. Hearings where no organization was read beside the name are not counted, including some where the record prints one as part of the witness's title. A person listed under several organizations, or with a name or organization spelled differently, can have several rows, so a row may be only part of a person's total, and a person spread over many rows can be missing from the list. Entries where an agency or group is printed in place of a person's name are left out by a word list, which can miss some.",
+          "sql": "WITH one AS (SELECT hw.name, hw.organization_normalized AS org_key, MIN(hw.organization) AS organization, COUNT(DISTINCT hw.package_id) AS hearings_count, MIN(h.date_issued) AS first_appearance, MAX(h.date_issued) AS last_appearance, ' ' || REPLACE(REPLACE(UPPER(hw.name), 'THE HONORABLE ', ''), 'THE HON. ', '') || ' ' AS n FROM hearing_witnesses hw JOIN hearings h ON hw.package_id = h.package_id WHERE hw.name != '' AND hw.organization != '' GROUP BY hw.name, hw.organization_normalized HAVING COUNT(DISTINCT hw.package_id) >= 3), org_words(w) AS (VALUES ('ACADEMY'), ('ADMINISTRATION'), ('AFFAIRS'), ('AGENCY'), ('ALLIANCE'), ('AMERICAN'), ('ASSOCIATION'), ('AUTHORITY'), ('BOARD'), ('BUREAU'), ('CENTER'), ('CENTERS'), ('CHAMBER'), ('COALITION'), ('COMMISSION'), ('COMMITTEE'), ('COMPANY'), ('CONFERENCE'), ('CORPORATION'), ('CORPS'), ('COUNCIL'), ('DEPARTMENT'), ('FEDERATION'), ('FOUNDATION'), ('GROUP'), ('INC.'), ('INSTITUTE'), ('LEAGUE'), ('LEGION'), ('LETTER'), ('LLC'), ('NATIONAL'), ('OFFICE'), ('PROGRAM'), ('PROJECT'), ('SERVICE'), ('SERVICES'), ('SOCIETY'), ('STATEMENT'), ('TESTIMONY'), ('UNION'), ('UNIVERSITY'), ('VETERANS'), ('OF'), ('THE'), ('FOR'), ('AND'), ('ON'), ('TO'), ('&')) SELECT name, organization, hearings_count, first_appearance, last_appearance FROM one WHERE INSTR(TRIM(n), ' ') > 0 AND NOT EXISTS (SELECT 1 FROM org_words WHERE INSTR(one.n, ' ' || w || ' ') > 0) ORDER BY hearings_count DESC, name, org_key LIMIT 100"
         },
         "hearings_by_committee": {
           "title": "Committee Hearing Activity",
@@ -1193,14 +1195,9 @@
         },
         "committee_trading_activity": {
           "title": "Stock Trading by Committee Members",
-          "description": "Members of Congress trading stocks while serving on committees that may oversee related industries. Shows trade counts, tickers, and committee roles.",
-          "description_html": "Members of Congress trading stocks while serving on committees that may oversee related industries. Shows trade counts, tickers, and committee roles. <p class=\"dd-notice\">By federal law, these financial disclosure reports may not be used for commercial purposes (news reporting excepted), to decide anyone's credit, or to ask for money. Details: <a href=\"https://datadawn.org/terms#licensing\">https://datadawn.org/terms#licensing</a></p>",
+          "description": "Members of Congress trading stocks while serving on committees that may oversee related industries. Shows trade counts, tickers, and committee roles. Committee memberships here are rebuilt each week from the House Clerk's member data and the Senate's committee membership files; a week whose files fail the loader's checks keeps the last good list.",
+          "description_html": "Members of Congress trading stocks while serving on committees that may oversee related industries. Shows trade counts, tickers, and committee roles. Committee memberships here are rebuilt each week from the House Clerk's member data and the Senate's committee membership files; a week whose files fail the loader's checks keeps the last good list. <p class=\"dd-notice\">By federal law, these financial disclosure reports may not be used for commercial purposes (news reporting excepted), to decide anyone's credit, or to ask for money. Details: <a href=\"https://datadawn.org/terms#licensing\">https://datadawn.org/terms#licensing</a></p>",
           "sql": "SELECT cm.full_name, cm.party, cm.state, c.name AS committee_name, cmem.title AS committee_role, COUNT(DISTINCT st.id) AS total_trades, COUNT(DISTINCT st.ticker) AS unique_tickers, SUM(CASE WHEN st.transaction_type LIKE '%Purchase%' THEN 1 ELSE 0 END) AS purchases, SUM(CASE WHEN st.transaction_type LIKE '%Sale%' THEN 1 ELSE 0 END) AS sales, MIN(st.transaction_date) AS first_trade, MAX(st.transaction_date) AS last_trade FROM committee_memberships cmem JOIN committees c ON cmem.committee_id = c.committee_id JOIN congress_members cm ON cmem.bioguide_id = cm.bioguide_id JOIN stock_trades st ON cmem.bioguide_id = st.bioguide_id WHERE st.ticker IS NOT NULL AND st.ticker != '' GROUP BY cmem.bioguide_id, cmem.committee_id HAVING total_trades >= 10 ORDER BY total_trades DESC"
-        },
-        "top_donors_to_committees": {
-          "title": "Top Campaign Donors to Committee Members",
-          "description": "Largest campaign contributions to current committee members, showing which PACs and organizations fund members of specific committees.",
-          "sql": "SELECT committee_name, member_name, party, state, donor_committee, total_donated, contribution_count FROM committee_donor_summary ORDER BY total_donated DESC LIMIT 200"
         },
         "speeches_near_trades": {
           "title": "Floor Speeches Within 7 Days of Stock Trades",
@@ -1210,18 +1207,18 @@
         },
         "most_lobbied_bills": {
           "title": "Most Lobbied Bills",
-          "description": "Bills referenced most often in lobbying disclosure filings, showing which legislation attracts the most lobbying activity. As LDA.gov\u2019s terms of use (https://lda.gov/api/tos/) require: \u201cSenate Office of Public Records cannot vouch for the data or analyses derived from these data after the data have been retrieved from LDA.gov.\u201d",
+          "description": "Bills referenced most often in lobbying disclosure filings, showing which legislation attracts the most lobbying activity. In our check of 450 links, 94 in 100 pointed to the right bill. Most of the wrong ones should point to an earlier Congress's bill with the same number, because bill numbers restart every two years. As LDA.gov\u2019s terms of use (https://lda.gov/api/tos/) require: \u201cSenate Office of Public Records cannot vouch for the data or analyses derived from these data after the data have been retrieved from LDA.gov.\u201d",
           "sql": "SELECT bill_id, bill_title, policy_area, lobby_filings, unique_clients, issue_codes FROM lobbying_bill_summary ORDER BY lobby_filings DESC LIMIT 200"
         },
         "committee_trade_conflicts": {
           "title": "Stock Trades in Committee-Regulated Sectors",
-          "description": "Members of Congress trading stocks that fall within the sectors regulated by their committee assignments \u2014 potential conflicts of interest.",
-          "description_html": "Members of Congress trading stocks that fall within the sectors regulated by their committee assignments \u2014 potential conflicts of interest. <p class=\"dd-notice\">By federal law, these financial disclosure reports may not be used for commercial purposes (news reporting excepted), to decide anyone's credit, or to ask for money. Details: <a href=\"https://datadawn.org/terms#licensing\">https://datadawn.org/terms#licensing</a></p>",
+          "description": "Members of Congress trading stocks that fall within the sectors regulated by their committee assignments \u2014 potential conflicts of interest. Committee memberships here are rebuilt each week from the House Clerk's member data and the Senate's committee membership files; a week whose files fail the loader's checks keeps the last good list.",
+          "description_html": "Members of Congress trading stocks that fall within the sectors regulated by their committee assignments \u2014 potential conflicts of interest. Committee memberships here are rebuilt each week from the House Clerk's member data and the Senate's committee membership files; a week whose files fail the loader's checks keeps the last good list. <p class=\"dd-notice\">By federal law, these financial disclosure reports may not be used for commercial purposes (news reporting excepted), to decide anyone's credit, or to ask for money. Details: <a href=\"https://datadawn.org/terms#licensing\">https://datadawn.org/terms#licensing</a></p>",
           "sql": "SELECT full_name, party, state, committee_name, jurisdiction_desc, jurisdiction_tier, sic_code, sic_description, transaction_date, ticker, asset_description, transaction_type, amount_range FROM committee_trade_conflicts ORDER BY full_name, transaction_date DESC LIMIT 500"
         },
         "revolving_door": {
           "title": "The Revolving Door: Former Members Who Became Lobbyists",
-          "description": "Former members of Congress who registered as lobbyists, matched via name and covered-position disclosures in lobbying filings. Shows filing counts, clients, firms, and years active. As LDA.gov\u2019s terms of use (https://lda.gov/api/tos/) require: \u201cSenate Office of Public Records cannot vouch for the data or analyses derived from these data after the data have been retrieved from LDA.gov.\u201d",
+          "description": "Former members of Congress who registered as lobbyists, matched via name and covered-position disclosures in lobbying filings. Shows filing counts, clients, firms, and years active. Counts, years and income cover only quarterly reports that describe the former seat in certain wordings, such as 'U.S. Senator' or 'Member of Congress'. Reports that leave it blank or word it another way, such as 'U.S. Senate (2003-2009)', aren't included. As LDA.gov\u2019s terms of use (https://lda.gov/api/tos/) require: \u201cSenate Office of Public Records cannot vouch for the data or analyses derived from these data after the data have been retrieved from LDA.gov.\u201d",
           "sql": "SELECT full_name, party, state, congress_chamber, lobbying_filing_count, client_count, firm_count, first_lobbying_year, last_lobbying_year, total_reported_income, lobbying_firms, covered_position_sample FROM revolving_door ORDER BY lobbying_filing_count DESC LIMIT 300"
         },
         "committee_sector_map": {
@@ -1343,6 +1340,13 @@
           "_parked": "Parked 2026-11-05 pending review: it lists visitors by name, and no White House visitor name is served in the visitor fields until a fixed visitor matcher passes its precision audit. Restore it then."
         }
       },
+      "_suppressed_queries_271": {
+        "top_donors_to_committees": {
+          "title": "Top Campaign Donors to Committee Members",
+          "description": "Largest campaign contributions to current committee members, showing which PACs and organizations fund members of specific committees.",
+          "sql": "SELECT committee_name, member_name, party, state, donor_committee, total_donated, contribution_count FROM committee_donor_summary ORDER BY total_donated DESC LIMIT 200"
+        }
+      },
       "source": "U.S. federal agencies and Congress, plus the identifier sources named on the methodology page",
       "source_url": "https://datadawn.org/methodology#data"
     },
@@ -1457,7 +1461,7 @@
       "tables": {
         "lobbying_filings_raw": {
           "label_column": "registrant_name",
-          "description_html": "Raw lobbying disclosure filings from the Senate Office of Public Records (SOPR). Each row is a single filing \u2014 registrations, quarterly reports, amendments, and terminations. Includes registrant and client names, reported income/expenses, filing period, and the full raw JSON from the API. Sortable columns (indexed): filing_type, client_name, filing_year, client_state, registrant_state, registrant_house_id, registrant_id. Sorting on any other column returns HTTP 400 (2026-09-04) \u2014 use ?sql= with your own ORDER BY if you need it.<p>As <a href=\"https://lda.gov/api/tos/\">LDA.gov\u2019s terms of use</a> require: \u201cSenate Office of Public Records cannot vouch for the data or analyses derived from these data after the data have been retrieved from LDA.gov.\u201d</p>",
+          "description_html": "Raw lobbying disclosure filings from the Senate Office of Public Records (SOPR). Each row is a single filing \u2014 registrations, activity reports (twice a year through 2007, quarterly since 2008), amendments, and terminations. Includes registrant and client names, reported income/expenses, filing period, and the full raw JSON from the API. Sortable columns (indexed): filing_type, client_name, filing_year, client_state, registrant_state, registrant_house_id, registrant_id. Sorting on any other column returns HTTP 400 (2026-09-04) \u2014 use ?sql= with your own ORDER BY if you need it.<p>As <a href=\"https://lda.gov/api/tos/\">LDA.gov\u2019s terms of use</a> require: \u201cSenate Office of Public Records cannot vouch for the data or analyses derived from these data after the data have been retrieved from LDA.gov.\u201d</p>",
           "facets": [
             "filing_type",
             "filing_year",
@@ -1501,7 +1505,7 @@
         },
         "lobbying_activities": {
           "label_column": "client_name",
-          "description_html": "Individual lobbying activities reported in quarterly filings. Each row is one issue area for one client \u2014 includes the specific issues lobbied on, government entities contacted, and income/expense amounts. Sortable columns (indexed): client_name, issue_code, filing_year, filing_uuid. Sorting on any other column returns HTTP 400 (2026-09-04) \u2014 use ?sql= with your own ORDER BY if you need it.<p>As <a href=\"https://lda.gov/api/tos/\">LDA.gov\u2019s terms of use</a> require: \u201cSenate Office of Public Records cannot vouch for the data or analyses derived from these data after the data have been retrieved from LDA.gov.\u201d</p>",
+          "description_html": "Individual lobbying activities reported in activity reports (LD-2: twice a year through 2007, quarterly since 2008). Each row is one issue area for one client \u2014 includes the specific issues lobbied on and government entities contacted. Income and expense amounts are on the filing, in lobbying_filings_raw. Sortable columns (indexed): client_name, issue_code, filing_year, filing_uuid. Sorting on any other column returns HTTP 400 (2026-09-04) \u2014 use ?sql= with your own ORDER BY if you need it.<p>As <a href=\"https://lda.gov/api/tos/\">LDA.gov\u2019s terms of use</a> require: \u201cSenate Office of Public Records cannot vouch for the data or analyses derived from these data after the data have been retrieved from LDA.gov.\u201d</p>",
           "facets": [
             "issue_code",
             "filing_year",
@@ -1559,7 +1563,7 @@
         },
         "lobbying_filing_types": {
           "label_column": "name",
-          "description_html": "Reference table of lobbying filing types (registrations, quarterly reports, amendments, terminations).<p>As <a href=\"https://lda.gov/api/tos/\">LDA.gov\u2019s terms of use</a> require: \u201cSenate Office of Public Records cannot vouch for the data or analyses derived from these data after the data have been retrieved from LDA.gov.\u201d</p>",
+          "description_html": "Reference table of lobbying filing types (registrations, half-yearly and quarterly reports, amendments, terminations).<p>As <a href=\"https://lda.gov/api/tos/\">LDA.gov\u2019s terms of use</a> require: \u201cSenate Office of Public Records cannot vouch for the data or analyses derived from these data after the data have been retrieved from LDA.gov.\u201d</p>",
           "sort": "id",
           "source": "LDA.gov, the Lobbying Disclosure Act filing system (its REST API)",
           "source_url": "https://lda.gov/api/",
