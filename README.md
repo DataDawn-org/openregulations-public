@@ -14,68 +14,75 @@ Built by a human, [Claude](https://www.anthropic.com/claude) (Anthropic), and DJ
 <!-- COUNTS-START -->
 | Dataset | Records | Source |
 |---------|---------|--------|
-| Federal Register documents | 1,011,286 | Federal Register API |
-| Regulatory dockets | 278,626 | Regulations.gov API + derived from documents/comments |
-| Regulatory documents | 1,731,639 | Regulations.gov API |
-| Public comment headers | 26,311,679 | Regulations.gov API |
-| Comment full details | 497,695 | Regulations.gov API (in progress) |
-| Presidential documents | 6,018 | Federal Register API |
-| Congressional legislation | 381,666 | GovInfo BILLSTATUS + Congress.gov API |
-| Legislation actions | 2,344,202 | GovInfo BILLSTATUS |
-| Legislation subjects | 3,050,153 | GovInfo BILLSTATUS |
-| Legislation cosponsors | 4,118,623 | GovInfo BILLSTATUS |
-| CFR regulatory sections | 123,432 | GovInfo eCFR bulk XML |
-| Congressional Record entries | 896,536 | GovInfo CREC packages |
-| CREC speakers (bioguide-linked) | 957,492 | Derived from MODS XML |
-| CREC bill references | 1,600,822 | Derived from MODS XML |
-| Roll call votes | 26,892 | Congress.gov API |
-| Member vote records | 8,474,398 | Congress.gov API |
-| Congressional committees | 233 | congress-legislators GitHub |
-| Committee memberships | 3,908 | congress-legislators GitHub |
-| Congress members | 12,770 | congress-legislators GitHub |
-| Stock trading disclosures | 65,261 | Senate eFD + House FD PTR PDFs (gov). PTR transactions only |
-| Lobbying filings | 1,970,293 | Senate LDA API |
-| Lobbying lobbyists | 5,336,827 | Senate LDA API |
-| Lobbying activities | 4,294,346 | Senate LDA API |
-| Lobbying contributions | 3,986,538 | Senate LDA API |
-| FARA registrants | 7,092 | FARA.gov |
-| FARA foreign principals | 17,754 | FARA.gov |
-| FARA registrant documents | 154,407 | FARA.gov |
-| FARA short forms | 44,708 | FARA.gov |
-| FEC candidates | 65,978 | FEC bulk data |
-| FEC committees | 157,082 | FEC bulk data |
-| FEC contributions | 4,499,096 | FEC bulk data |
-| FEC operating expenditures | 16,061,206 | FEC bulk data |
-| FEC independent expenditures | 693,142 | FEC bulk data |
-| FEC PAC summary | 99,865 | FEC bulk data |
-| Federal spending awards | 1,111,008 | USAspending.gov API |
-| FR agencies | 448 | Federal Register API |
-| APHIS facilities | 15,119 | APHIS Salesforce API |
-| APHIS inspections | 110,400 | APHIS Salesforce API |
-| Committee hearings | 48,941 | GovInfo CHRG collection |
-| Hearing witnesses | 111,529 | GovInfo CHRG collection |
-| Hearing member attendance | 1,268,500 | GovInfo CHRG collection |
-| CRS reports | 14,220 | Congress.gov API |
-| CRS report–bill cross-references | 140,103 | Congress.gov API |
-| Executive nominations | 40,876 | Congress.gov API |
-| Nomination actions | 190,986 | Congress.gov API |
-| Treaties | 778 | Congress.gov API |
+| Federal Register documents | 1,015,261 | Federal Register API |
+| Regulatory dockets | 282,619 | Regulations.gov API + derived from documents/comments |
+| Regulatory documents | 1,904,223 | Regulations.gov API |
+| Public comment headers | 26,417,080 | Regulations.gov API |
+| Comment full details | 507,695 | Regulations.gov API (in progress) |
+| Presidential documents | 6,032 | Federal Register API |
+| Congressional legislation | 382,898 | GovInfo BILLSTATUS + Congress.gov API |
+| Legislation actions | 2,353,172 | GovInfo BILLSTATUS |
+| Legislation subjects | 3,053,427 | GovInfo BILLSTATUS |
+| Legislation cosponsors | 4,126,449 | GovInfo BILLSTATUS |
+| CFR regulatory sections | 123,470 | GovInfo eCFR bulk XML |
+| Congressional Record entries | 901,834 | GovInfo CREC packages |
+| CREC speakers (bioguide-linked) | 961,912 | Derived from MODS XML |
+| CREC bill references | 1,609,429 | Derived from MODS XML |
+| Roll call votes | 27,045 | Congress.gov API |
+| Member vote records | 8,512,620 | Congress.gov API |
+| Congressional committees | 228 | congress-legislators GitHub |
+| Committee memberships | 3,890 | congress-legislators GitHub |
+| Congress members | 12,771 | congress-legislators GitHub |
+| Stock trading disclosures | 75,098 | Senate eFD + House FD PTR PDFs (gov). PTR transactions only |
+| Lobbying filings | 1,993,505 | Senate LDA API |
+| Lobbying lobbyists | 4,536,766 | Senate LDA API |
+| Lobbying activities | 3,668,232 | Senate LDA API |
+| Lobbying contributions | 3,138,823 | Senate LDA API |
+| LD-203 reports that list no contributions | 465,146 | Senate LDA API |
+| FARA registrants | 7,116 | FARA.gov |
+| FARA foreign principals | 17,798 | FARA.gov |
+| FARA registrant documents | 155,249 | FARA.gov |
+| FARA short forms | 44,832 | FARA.gov |
+| FEC candidates | 66,210 | FEC bulk data |
+| FEC committees | 157,397 | FEC bulk data |
+| FEC contributions | 4,540,242 | FEC bulk data |
+| FEC operating expenditures | 16,352,204 | FEC bulk data |
+| FEC independent expenditures | 714,399 | FEC bulk data |
+| FEC PAC summary | 100,089 | FEC bulk data |
+| Federal spending awards | 3,206,115 | USAspending.gov API |
+| FR agencies | 450 | Federal Register API |
+| APHIS facilities | 15,433 | APHIS Salesforce API |
+| APHIS inspections | 118,450 | APHIS Salesforce API |
+| Committee hearings | 51,118 | GovInfo CHRG collection |
+| Hearing witnesses | 111,816 | GovInfo CHRG collection |
+| Hearing member attendance | 1,271,096 | GovInfo CHRG collection |
+| CRS reports | 14,332 | Congress.gov API |
+| CRS report–bill cross-references | 140,821 | Congress.gov API |
+| Executive nominations | 41,073 | Congress.gov API |
+| Nomination actions | 191,273 | Congress.gov API |
+| Treaties | 779 | Congress.gov API |
 | Treaty actions | 4,287 | Congress.gov API |
-| GAO reports | 73,991 | GovInfo GAOREPORTS + gao.gov direct (1989–present) |
-| OIRA regulatory reviews | 49,021 | Reginfo.gov |
-| OIRA review meetings | 9,307 | Reginfo.gov |
-| OIRA meeting attendees | 93,573 | Reginfo.gov |
-| IG reports | 36,160 | oversight.gov |
-| IG recommendations | 13,540 | oversight.gov |
+| GAO reports | 74,252 | GovInfo GAOREPORTS + gao.gov direct (1989–present) |
+| OIRA regulatory reviews | 49,241 | Reginfo.gov |
+| OIRA review meetings | 8,734 | Reginfo.gov |
+| OIRA meeting attendees | 95,066 | Reginfo.gov |
+| IG reports | 36,347 | oversight.gov |
+| IG recommendations | 13,778 | oversight.gov |
 | Earmarks | 70,826 | House/Senate Appropriations |
-| Lobbying bills (parsed) | 3,483,171 | Derived from lobbying specific_issues text |
-| CBO cost estimates | ~17,200 | Congress.gov API (from bill data) |
-| FR ↔ Regs.gov cross-references | 397,613 | Derived |
+| Lobbying bills (parsed) | 3,602,476 | Derived from lobbying specific_issues text |
+| CBO cost estimates | 18,241 | Congress.gov API (from bill data) |
+| FR ↔ Regs.gov cross-references | 484,604 | Derived |
 <!-- COUNTS-END -->
 
 **Total**: ~120 million rows across 188 tables.
 
 **Comment coverage by agency**: 9.7M comment headers across EPA, FDA, USDA, FWS, APHIS, and expansion agencies.
+
+---
+
+## Bulk downloads
+
+Weekly gzipped SQLite snapshots of every table: https://datadawn.org/downloads (details: [BULK_DUMPS.md](BULK_DUMPS.md)).
 
 ---
 
@@ -143,7 +150,7 @@ All pages use the same DataDawn dark theme and share a common `shared.js` utilit
 - Free, public, no API key needed.
 
 **Senate Lobbying Disclosure Act (LDA)**
-- URL: https://lda.senate.gov/api/
+- URL: https://lda.gov/api/
 - Requires a free API key.
 - Lobbying filings, lobbyists, activities by issue area, contributions.
 - Coverage: 1999–present.
@@ -163,7 +170,7 @@ All pages use the same DataDawn dark theme and share a common `shared.js` utilit
 - URL: https://api.congress.gov/v3/
 - Requires a free API key.
 - Roll call votes with individual member positions.
-- Coverage: 101st–119th Congress (1989–present).
+- Coverage: 106th–119th Congress (1999–present).
 
 **GovInfo CHRG Collection (Committee Hearings)**
 - URL: https://api.govinfo.gov/published?collection=CHRG
@@ -229,7 +236,7 @@ pip install requests
 **API keys**:
 1. **Regulations.gov**: Register at https://open.gsa.gov/api/regulationsgov/ (free, instant).
 2. **Congress.gov**: Sign up at https://api.congress.gov/sign-up/ (free, instant).
-3. **Senate LDA** (lobbying): Register at https://lda.senate.gov/api/ (free).
+3. **Senate LDA** (lobbying): Register at https://lda.gov/api/ (free).
 4. Save all keys in `scripts/config.json`:
    ```json
    {
@@ -685,7 +692,7 @@ Cosponsors for tracked legislation, distinguishing original from later cosponsor
 
 ### roll_call_votes
 
-Congressional roll call votes (101st–119th Congress, 26K+ votes).
+Congressional roll call votes (106th–119th Congress, 26K+ votes).
 
 | Column | Description |
 |---|---|
@@ -736,12 +743,12 @@ Full comment details from Regulations.gov (in progress — 423K of 9.7M download
 
 ### lobbying_filings
 
-Lobbying disclosure filings from the Senate LDA (1.9M+ filings, 1999–present). Filing types: LD-1 (registration), LD-2 (quarterly activity, "lobbying spending"), LD-203 (semi-annual contribution reports).
+Lobbying disclosure filings from the Senate LDA (1.9M+ filings, 1999–present). Filing types: LD-1 (registration) and LD-2 (activity reports, "lobbying spending": twice a year through 2007, quarterly since 2008). LD-203 contribution reports are in `lobbying_contributions` and `lobbying_no_contribution_reports`.
 
 | Column | Description |
 |---|---|
 | `filing_uuid` (PK) | Unique filing identifier |
-| `filing_type` | Filing type code (`Q1`–`Q4`/amendments for LD-2; `MM`/`YY` for LD-203; `RR`/`RA` for LD-1) |
+| `filing_type` | Filing type code. Quarterly LD-2: starts with `Q` or `1`–`4`. Half-yearly LD-2: starts with `M` (mid-year) or `Y` (year-end). LD-1: `RR`/`RA` |
 | `registrant_id` | Registrant ID |
 | `registrant_name` | Lobbying firm or self-filing organization |
 | `client_id` | Client ID |
@@ -754,9 +761,9 @@ Lobbying disclosure filings from the Senate LDA (1.9M+ filings, 1999–present).
 | `is_no_activity` | 1 if no lobbying activity |
 | `is_termination` | 1 if terminating registration |
 
-**For "lobbying spending" aggregations**, filter to LD-2 quarterly activity reports: `WHERE filing_type GLOB '[1234Q]*'`. To include LD-203 contribution reports in a custom query, remove the filter.
+**For "lobbying spending" aggregations**, filter to LD-2 quarterly activity reports: `WHERE filing_type GLOB '[1234Q]*'`. DataDawn's own totals do the same. Quarterly reports began in 2008; before that the same reports were filed twice a year (`filing_type GLOB '[MY]*'`), and those aren't in our totals.
 
-> **Schema change 2026-05-22 (S-C1 fix):** `amount_reported` was dropped; use `income_amount`, `expense_amount`, or `COALESCE(income_amount, expense_amount)`. `income_amount`/`expense_amount` on `lobbying_activities` were also dropped — those values lived at the wrong grain (replicated across activity rows, inflating SUMs 2-3×). All amounts are now filing-level on `lobbying_filings`. See `bestpractices/decisions_log.md` §64-65.
+> **Schema change 2026-05-22 (S-C1 fix):** `amount_reported` was dropped; use `income_amount`, `expense_amount`, or `COALESCE(income_amount, expense_amount)`. `income_amount`/`expense_amount` on `lobbying_activities` were also dropped — those values lived at the wrong grain (replicated across activity rows, inflating SUMs 2-3×). All amounts are now filing-level on `lobbying_filings`.
 
 ### lobbying_lobbyists
 
@@ -791,6 +798,19 @@ Lobbyist contributions to federal candidates and officeholders.
 | `recipient_name` | Recipient candidate/officeholder |
 | `amount` | Contribution amount |
 | `contribution_date` | Date of contribution |
+
+### lobbying_no_contribution_reports
+
+LD-203 reports that list no contributions, one row for each report. A lobbyist's own report names the lobbyist; a lobbying organization's own report names no lobbyist. The no_contributions column shows whether the filer ticked the "no contributions" box: some reports list nothing but leave it unticked.
+
+| Column | Description |
+|---|---|
+| `filing_uuid` | Report reference (the same as in `lobbying_contributions`) |
+| `lobbyist_name` | Lobbyist who filed the report (empty for an organization's own report) |
+| `registrant_name` | Registrant |
+| `filer_type` | `lobbyist` or `organization` |
+| `no_contributions` | 1 if the filer ticked "no contributions", 0 if not |
+| `filing_year`, `filing_period` | Reporting period |
 
 ### fara_registrants
 
@@ -1179,7 +1199,7 @@ These materialized tables pre-compute expensive cross-domain joins for the Resea
 |-------|-------------|
 | `speeches_near_trades` | Floor speeches within 7 days of a stock trade by the same member |
 | `committee_trade_conflicts` | Trades in stocks whose SIC code falls within the member's committee jurisdiction |
-| `committee_donor_summary` | PAC donations to current committee members |
+| `committee_donor_summary` | Not served: withdrawn because its totals counted each contribution several times (see the note under item 2 below); the build keeps it only in a local database |
 | `lobbying_bill_summary` | Bills most frequently referenced in lobbying filings |
 | `witness_lobby_overlap` | Organizations that both testified at hearings and lobbied |
 | `commenter_lobby_overlap` | Organizations that both submitted regulatory comments and lobbied |
@@ -1292,7 +1312,7 @@ These items should be addressed in the next `05_build_database.py` rebuild:
 
 1. **Normalize `transaction_type` upstream** — House PTR data uses abbreviated codes (`P`, `S`, `E`, `S (partial)`) while Senate uses full names (`Purchase`, `Sale (Full)`, etc.). Normalize all to full names during build so explore pages don't need client-side translation. Affects: `stock_trades` table, `speeches_near_trades`, `committee_trade_conflicts`.
 
-2. **Fix `committee_donor_summary` subcommittee duplication** — Members who sit on both a parent committee and its subcommittees appear multiple times in the summary table, inflating donation counts. The build should deduplicate by (bioguide_id, fec_committee_id) pair.
+2. ~~**Fix `committee_donor_summary` subcommittee duplication**~~ — Superseded: `committee_donor_summary` is not served. The deduplication by (bioguide_id, donor committee) was built, but each total was still multiplied by the number of committees the member sits on and by the number of rows its donor committee has in `fec_committees`, so the table was withdrawn rather than patched. A corrected version is a separate proposal.
 
 3. **Remove "Independent" party filter from revolving-door page** — Zero matches (one Whig member displays as Independent). Either remove the filter button or fix the underlying party mapping.
 

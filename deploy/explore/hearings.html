@@ -785,7 +785,7 @@
                     }
                 }
                 html += `
-                    <div class="result-card" onclick="openHearing('${esc(r.package_id)}')">
+                    <div class="result-card" onclick="openHearing('${jsAttr(r.package_id)}')">
                         <div class="card-header">
                             <div>
                                 ${badge} <span class="congress-badge">${ord(r.congress)}</span>
@@ -833,7 +833,7 @@
                 let html = `<div class="status"><span class="count">${rows.length}</span> chamber-congress combinations</div>`;
                 for (const r of rows) {
                     html += `
-                        <div class="browse-card" onclick="filterByChamberCongress('${sqlEsc(r.chamber)}', ${r.congress})">
+                        <div class="browse-card" onclick="filterByChamberCongress('${jsAttr(r.chamber)}', ${Number(r.congress)})">
                             <div>
                                 <div class="browse-name">${chamberBadge(r.chamber)} ${ord(r.congress)} Congress</div>
                                 <div class="meta-item">${esc(r.earliest)} to ${esc(r.latest)}</div>
@@ -869,7 +869,7 @@
                 for (const r of rows) {
                     const badge = chamberBadge(r.chamber);
                     html += `
-                        <div class="result-card" onclick="openHearing('${esc(r.package_id)}')">
+                        <div class="result-card" onclick="openHearing('${jsAttr(r.package_id)}')">
                             <div class="card-header">
                                 <div>${badge} <span class="congress-badge">${ord(r.congress)}</span></div>
                                 <div class="meta-item">${esc(r.date_issued)}</div>
@@ -906,7 +906,7 @@
                 let html = `<div class="status"><span class="count">${rows.length}</span> witnesses with 3+ appearances</div><div class="top-list">`;
                 rows.forEach((r, i) => {
                     html += `
-                        <div class="top-item" onclick="searchWitness('${sqlEsc(r.name)}')">
+                        <div class="top-item" onclick="searchWitness('${jsAttr(r.name)}')">
                             <div class="top-rank">${i+1}</div>
                             <div class="top-info">
                                 <div class="top-name">${esc(r.name)}</div>
@@ -1007,8 +1007,8 @@
                 // decisions_log §844 A1, §862: a hearing govinfo no longer serves stays here, marked; its govinfo links are empty
                 if (h.source_status) html += `<div class="source-status" style="font-size:0.9rem;margin:0.5rem 0">${esc(h.source_status)}</div>`;
                 html += '<div style="display:flex;flex-wrap:wrap;gap:1rem;margin-top:0.5rem">';
-                if (h.html_url) html += `<a href="${esc(h.html_url)}" target="_blank" class="doc-link">View on GovInfo &rarr;</a>`;
-                if (h.pdf_url) html += `<a href="${esc(h.pdf_url)}" target="_blank" class="doc-link">Download PDF &rarr;</a>`;
+                if (h.html_url) html += `<a href="${esc(safeUrl(h.html_url))}" target="_blank" class="doc-link">View on GovInfo &rarr;</a>`;
+                if (h.pdf_url) html += `<a href="${esc(safeUrl(h.pdf_url))}" target="_blank" class="doc-link">Download PDF &rarr;</a>`;
                 html += `<a href="/openregs/hearings/${encodeURIComponent(h.package_id)}" target="_blank" class="doc-link">Raw Record &rarr;</a>`;
                 html += '</div>';
 

@@ -489,18 +489,7 @@
                     LIMIT 8
                 `), 'trades'),
 
-                safe(queryRegs(`
-                    SELECT recipient_name, agency, award_category,
-                        SUM(award_amount) AS total_amount,
-                        COUNT(*) AS award_count,
-                        MIN(fiscal_year) AS fy_from,
-                        MAX(fiscal_year) AS fy_to
-                    FROM spending_awards
-                    WHERE rowid IN (SELECT rowid FROM spending_awards_fts WHERE spending_awards_fts MATCH '"${qFTS}"')
-                    GROUP BY recipient_name, agency
-                    ORDER BY total_amount DESC
-                    LIMIT 8
-                `), 'spending'),
+                Promise.resolve({ data: [], error: null }),  // federal awards: not asked for while their section is off (STAGED-REMOVED 2026-06-29, below); to restore both, put this query back: git log
 
                 safe(queryRegs(`
                     SELECT h.package_id, h.title, h.chamber, h.date_issued, h.congress
@@ -685,7 +674,7 @@
                         <div class="section-icon" style="background:rgba(245,158,11,0.15);color:var(--dawn-amber);">&#9883;</div>
                         <div class="section-title-wrap">
                             <div class="section-title">Lobbying Disclosures</div>
-                            <div class="section-subtitle">${lobbying.length} client-firm pairs &middot; ${formatMoney(lobbyTotal)} reported</div>
+                            <div class="section-subtitle">${lobbying.length} client-firm pairs &middot; ${formatMoney(lobbyTotal)} in reported fees</div>
                         </div>
                         <span class="section-source source-regs">OpenRegs</span>
                         <a class="section-link" href="/explore/lobbying.html?q=${encodeURIComponent(q)}">See all &rarr;</a>

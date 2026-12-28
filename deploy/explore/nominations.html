@@ -547,6 +547,7 @@
         }
         .footer-text a { color: var(--dawn-amber); text-decoration: none; }
 
+        .vote-question { color: var(--text-secondary); font-size: 0.9rem; margin-bottom: 0.5rem; }
         .vote-summary {
             display: flex;
             gap: 1rem;
@@ -879,7 +880,7 @@
                 const badge = statusBadge(r.status);
                 const voteStr = (r.vote_yea != null && r.vote_nay != null) ? `Vote: ${r.vote_yea}\u2013${r.vote_nay}` : '';
                 html += `
-                    <div class="result-card" onclick="openNomination('${esc(r.id)}')">
+                    <div class="result-card" onclick="openNomination('${jsAttr(r.id)}')">
                         <div class="card-header">
                             <div>
                                 ${badge} <span class="congress-badge">${ord(r.congress)}</span>
@@ -937,7 +938,7 @@
                     const rejW = r.total > 0 ? (r.rejected / r.total * 100) : 0;
 
                     html += `
-                        <div class="browse-card" onclick="filterByCongress(${r.congress})">
+                        <div class="browse-card" onclick="filterByCongress(${Number(r.congress)})">
                             <div style="flex:1">
                                 <div class="browse-name">${ord(r.congress)} Congress</div>
                                 <div class="browse-sub">
@@ -984,7 +985,7 @@
                     const badge = statusBadge(r.status);
                     const voteStr = (r.vote_yea != null && r.vote_nay != null) ? `Vote: ${r.vote_yea}\u2013${r.vote_nay}` : '';
                     html += `
-                        <div class="result-card" onclick="openNomination('${esc(r.id)}')">
+                        <div class="result-card" onclick="openNomination('${jsAttr(r.id)}')">
                             <div class="card-header">
                                 <div>${badge} <span class="congress-badge">${ord(r.congress)}</span></div>
                                 <div class="meta-item">${esc(r.received_date)}</div>
@@ -1020,7 +1021,7 @@
                 for (const r of rows) {
                     const voteStr = (r.vote_yea != null && r.vote_nay != null) ? `Vote: ${r.vote_yea}\u2013${r.vote_nay}` : '';
                     html += `
-                        <div class="result-card" onclick="openNomination('${esc(r.id)}')">
+                        <div class="result-card" onclick="openNomination('${jsAttr(r.id)}')">
                             <div class="card-header">
                                 <div>
                                     <span class="badge-confirmed">Confirmed</span>
@@ -1058,18 +1059,41 @@
                 const n0 = noms[0];
                 let rollCallVote = null;
                 let individualVotes = [];
+                let own = null, voteNote = '';
                 if (n0 && n0.congress && n0.number) {
                     try {
+                        // Nominations sent together share a number and differ only in the part (PN64-1, PN64-9), so the
+                        // part has to match too. Two spellings each: today's vote number, and the one with its part.
+                        // One vote can be on many nominations; its number names only the last, its question names all.
+                        const pn = parseInt(n0.number), part = parseInt(n0.part_number) || 0, cg = parseInt(n0.congress);
+                        const voteIds = part
+                            ? [`${cg}-pn-${pn}-${String(part).padStart(2, '0')}`, `${part}-pn-${pn}`]
+                            : [`${cg}-pn-${pn}-00`, `${cg}-pn-${pn}`];
+                        const named = `PN${pn}${part ? '-' + part : ''}`;
+                        // Its own history names the vote: "Confirmed by the Senate by Yea-Nay Vote. 50 - 47. Record Vote
+                        // Number: 350." That vote comes first; if we don't have it, we show none and say so.
+                        own = actions.map(a => {
+                            const m = /^Confirmed by the Senate by Yea-Nay Vote\D*(\d+)\s*-\s*(\d+)\D+(\d+)/.exec(a.action_text || '');
+                            return m && { yea: m[1], nay: m[2], number: parseInt(m[3]), year: parseInt(a.action_date) };
+                        }).filter(Boolean)[0];   // the newest action comes first
+                        const isOwn = own ? `(roll_call_number = ${own.number} AND date LIKE '${own.year}-%')` : '(1 = 0)';
                         const voteRows = await query(`
                             SELECT date, question, result, yea_count, nay_count,
                                    not_voting_count, congress, chamber, session, roll_call_number
                             FROM roll_call_votes
-                            WHERE bill_id LIKE '%-pn-%'
-                              AND LOWER(chamber) = 'senate'
-                              AND congress = ${parseInt(n0.congress)}
-                              AND CAST(SUBSTR(bill_id, INSTR(bill_id, '-pn-') + 4) AS INTEGER) = ${parseInt(n0.number)}
+                            WHERE (bill_id IN ('${voteIds.join("', '")}') OR question || ' ' LIKE '% ${named} %' OR ${isOwn})
+                              AND chamber = 'senate'
+                              AND congress = ${cg}
+                            ORDER BY ${isOwn} DESC, question LIKE 'On the Nomination%' DESC, date DESC, roll_call_number DESC
                             LIMIT 1
                         `);
+                        const got = voteRows[0];
+                        if (own && !(got && got.roll_call_number === own.number && parseInt(got.date) === own.year)) {
+                            voteRows.length = 0;
+                            voteNote = `The Senate confirmed this nomination by ${own.yea} votes to ${own.nay}. ` + (own.year < 1999
+                                ? "Our list of roll-call votes begins in 1999, so we can't show who voted how."
+                                : "We can't find that vote in our list, so we can't show who voted how.");
+                        }
                         if (voteRows.length > 0) {
                             rollCallVote = voteRows[0];
                             individualVotes = await query(`
@@ -1084,7 +1108,8 @@
                             `);
                         }
                     } catch (voteErr) {
-                        // Graceful degradation - just skip the vote section
+                        rollCallVote = null;
+                        voteNote = "We couldn't check for a Senate vote just now. Reload the page to try again.";
                     }
                 }
 
@@ -1129,9 +1154,23 @@
                     html += '</div>';
                 }
 
-                // Confirmation Vote section
+                // The vote on the nomination itself; without one, the last procedural vote, named as what it was
+                if (voteNote) {
+                    html += `<div class="section-title">Senate Vote</div><div class="vote-question">${esc(voteNote)}</div>`;
+                }
                 if (rollCallVote) {
-                    html += `<div class="section-title">Confirmation Vote</div>`;
+                    const onNomination = (rollCallVote.question || '').startsWith('On the Nomination');
+                    // a group's question lists up to a hundred numbers: keep the words before the first
+                    const procedure = (rollCallVote.question || '').replace(/ PN\d.*$/, '');
+                    html += `<div class="section-title">${onNomination ? 'Confirmation Vote' : 'Procedural Vote'}</div>`;
+                    // several numbers in the question, or only another one's although this nomination's history names the vote
+                    const names = (rollCallVote.question || '').match(/\bPN\d+(-\d+)?/g) || [];
+                    if (names.length > 1 || (names.length && !names.includes(`PN${parseInt(n.number)}${parseInt(n.part_number) ? '-' + parseInt(n.part_number) : ''}`))) {
+                        html += `<div class="vote-question">One vote on several nominations at once.</div>`;
+                    }
+                    if (!onNomination) {
+                        html += `<div class="vote-question">${esc(procedure)}. We have no roll-call vote on the nomination itself.</div>`;
+                    }
 
                     // Count votes by type
                     const yeaVotes = individualVotes.filter(v => v.vote_cast === 'Yea');
@@ -1196,7 +1235,7 @@
                 html += '<div class="section-title">Links</div>';
                 html += '<div style="display:flex;flex-wrap:wrap;gap:1rem;margin-top:0.5rem">';
                 if (n.congress && n.number) {
-                    html += `<a href="https://www.congress.gov/nomination/${n.congress}th-congress/${n.number}" target="_blank" rel="noopener" class="doc-link">View on Congress.gov &rarr;</a>`;
+                    html += `<a href="https://www.congress.gov/nomination/${esc(n.congress)}th-congress/${esc(n.number)}" target="_blank" rel="noopener" class="doc-link">View on Congress.gov &rarr;</a>`;
                 }
                 html += `<a href="/openregs/nominations/${encodeURIComponent(n.id)}" target="_blank" class="doc-link">Raw Record &rarr;</a>`;
                 html += '</div>';

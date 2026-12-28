@@ -21,7 +21,8 @@ Data sources (no API key needed — all public bulk downloads):
 Also builds a bioguide_id crosswalk using congress-legislators data from
 unitedstates/congress-legislators, mapping FEC candidate IDs to bioguide IDs.
 
-Covers election cycles 2010-2026 (matching lobbying disclosure coverage).
+Covers election cycles from 2010 through the open one (ALL_CYCLES: 2010-2026 in 2026, and 2028 joins on
+2027-01-01 UTC); 2010 matches lobbying disclosure coverage.
 
 Usage:
     python3 08_fec_campaign_finance.py                  # download all, build DB
@@ -55,8 +56,8 @@ BULK_DIR = PROJECT_DIR / "fec" / "bulk"
 DB_PATH = PROJECT_DIR / "fec.db"
 LOG_DIR = PROJECT_DIR / "logs"
 
-# Election cycles to download (even years, 2010-2026)
-ALL_CYCLES = list(range(2010, 2028, 2))  # [2010, 2012, ..., 2026]
+# Election cycles to download: ALL_CYCLES is defined below CURRENT_CYCLE, from it (even years, 2010 through the
+# open cycle).
 
 # FEC bulk data base URL
 FEC_BULK_BASE = "https://cg-519a459a-0ea3-42c2-b7bc-fa1143481f74.s3-us-gov-west-1.amazonaws.com/bulk-downloads"
@@ -239,6 +240,11 @@ CURRENT_CYCLE = time.gmtime().tm_year + (time.gmtime().tm_year % 2)
 # FEC op_ex/IE/contributions/pac_summary froze for months).
 CURRENT_CYCLE_MAX_AGE_DAYS = 20
 LIVE_CYCLE_FLOOR = CURRENT_CYCLE - 2   # active + immediately-prior cycle are still being updated
+# Every even-year cycle from 2010 through the open one, so the open cycle loads from its first day (2028 from
+# 2027-01-01 UTC) and each monthly fetches the two newest cycles again (LIVE_CYCLE_FLOOR and CURRENT_CYCLE). It was a
+# fixed 2010-2026, so no 2028 file would ever have loaded (relay datadawn orange #8 item 4; the 11-20 proposal,
+# working-docs/dated_obligations_2026-11-19_orange_d1793ed2.md:209; test fec2028/test_fec_cycle_list.py).
+ALL_CYCLES = list(range(2010, CURRENT_CYCLE + 1, 2))
 
 
 def _existing_is_fresh_enough(path: Path, cycle: int) -> bool:
@@ -307,9 +313,11 @@ def download_bulk_file(session, file_prefix: str, cycle: int) -> Path:
         if e.response is not None and e.response.status_code == 404:
             log.warning(f"  [MISS] {zip_filename} not available (404) - cycle {cycle} may not have this data")
         else:
+            DOWNLOAD_FAILED.add((cycle, file_prefix))
             log.error(f"  [ERROR] Failed to download {zip_filename}: {e}")
         return None
     except Exception as e:
+        DOWNLOAD_FAILED.add((cycle, file_prefix))
         log.error(f"  [ERROR] Failed to download {zip_filename}: {e}")
         return None
 
@@ -1059,9 +1067,11 @@ def download_csv_file(session, file_key: str, cycle: int) -> Path:
         if e.response is not None and e.response.status_code == 404:
             log.warning(f"  [MISS] {filename} not available (404)")
         else:
+            DOWNLOAD_FAILED.add((cycle, file_key))
             log.error(f"  [ERROR] Failed to download {filename}: {e}")
         return None
     except Exception as e:
+        DOWNLOAD_FAILED.add((cycle, file_key))
         log.error(f"  [ERROR] Failed to download {filename}: {e}")
         return None
 
@@ -1315,8 +1325,8 @@ def build_disbursements_only(cycles: list[int]):
             if _shutdown:
                 break
             if prefix not in ok_prefixes:
-                log.error(f"  [MISSING-INPUT] {BULK_FILES.get(prefix, {}).get('description', prefix)} "
-                          f"({prefix}): skipped — input absent/unreadable, table left untouched")
+                _log_skipped_input(cycle, prefix, TABLE_MAP.get(prefix, {}).get("table"),
+                                   f"{BULK_FILES.get(prefix, {}).get('description', prefix)} ({prefix})")
                 continue
             info = BULK_FILES.get(prefix, {})
             log.info(f"  Loading {info.get('description', prefix)}...")
@@ -1331,8 +1341,8 @@ def build_disbursements_only(cycles: list[int]):
             if _shutdown:
                 break
             if csv_key not in ok_csv_keys:
-                log.error(f"  [MISSING-INPUT] {csv_info['description']} ({csv_key}, cycle {cycle}): "
-                          f"skipped — input absent/unreadable, table left untouched")
+                _log_skipped_input(cycle, csv_key, CSV_TABLE_BY_KEY.get(csv_key),
+                                   f"{csv_info['description']} ({csv_key}, cycle {cycle})")
                 continue
             log.info(f"  Loading {csv_info['description']} ({csv_key}, cycle {cycle})...")
             t0 = time.time()
@@ -1381,6 +1391,30 @@ CSV_TABLE_BY_KEY = {
 CSV_TABLE_NAMES = list(CSV_TABLE_BY_KEY.values())
 
 BUILD_INPUT_FAILURES = []  # (cycle, missing, at_risk_tables) — main() exits 3 if non-empty
+AT_RISK = {}  # cycle -> tables holding rows for it whose input is missing (_guarded_delete): only these fail
+DOWNLOAD_FAILED = set()  # (cycle, prefix or csv_key) whose download failed for any reason but a 404
+
+
+def _input_path(cycle: int, key: str) -> Path:
+    """Where a cycle's input file is kept: key is a BULK_FILES prefix or a CSV_FILES key."""
+    if key in CSV_FILES:
+        name = CSV_FILES[key]["url_pattern"].format(base=FEC_BULK_BASE, cycle=cycle).split("/")[-1]
+    else:
+        name = f"{key}{cycle_to_suffix(cycle)}.zip"
+    return BULK_DIR / str(cycle) / name
+
+
+def _log_skipped_input(cycle: int, key: str, table, what: str):
+    """Log an input the load loop skips. Routine only when the file is known not to be posted (no file on
+    disk, and no download of it failed in this run except by a 404) and its table holds no rows for the cycle:
+    2028 in early 2027, say. A file on disk that can't be used, a lost connection or a server error is an
+    ERROR, as is any input whose table holds rows (_guarded_delete also records those in AT_RISK and
+    BUILD_INPUT_FAILURES, and main() exits 3). Test: tests/test_fec_cycle_list.py, T11-T16."""
+    not_posted = (cycle, key) not in DOWNLOAD_FAILED and not _input_path(cycle, key).exists()
+    if not_posted and table not in AT_RISK.get(cycle, set()):
+        log.warning(f"  [MISS] {what}: skipped — input absent, no rows for cycle {cycle} to lose (routine)")
+    else:
+        log.error(f"  [MISSING-INPUT] {what}: skipped — input absent/unreadable, table left untouched")
 
 
 def verify_cycle_inputs(cycle: int):
@@ -1453,6 +1487,7 @@ def _guarded_delete(db: sqlite3.Connection, cycle: int):
     (ok_prefix_set, ok_csv_key_set) for the caller's load loops."""
     ok_prefixes, ok_csv_keys, missing = verify_cycle_inputs(cycle)
     ok_prefixes, ok_csv_keys = set(ok_prefixes), set(ok_csv_keys)
+    AT_RISK[cycle] = set()
     if missing:
         skipped_tables = list(dict.fromkeys(
             [info["table"] for p, info in TABLE_MAP.items() if p not in ok_prefixes]
@@ -1472,8 +1507,9 @@ def _guarded_delete(db: sqlite3.Connection, cycle: int):
                 f"wiped them before discovering the input was gone)"
             )
             BUILD_INPUT_FAILURES.append((cycle, missing, at_risk))
+            AT_RISK[cycle] = set(at_risk)
         else:
-            log.info(f"  cycle {cycle}: absent inputs with no existing rows at risk (routine): {missing}")
+            log.info(f"  cycle {cycle}: inputs absent or unusable, no existing rows at risk: {missing}")
     delete_cycle_data(db, cycle, ok_prefixes, ok_csv_keys)
     return ok_prefixes, ok_csv_keys
 
@@ -1515,8 +1551,8 @@ def build_database(cycles: list[int]):
             if _shutdown:
                 break
             if prefix not in ok_prefixes:
-                log.error(f"  [MISSING-INPUT] {BULK_FILES[prefix]['description']} ({prefix}): "
-                          f"skipped — input absent/unreadable, table left untouched")
+                _log_skipped_input(cycle, prefix, TABLE_MAP.get(prefix, {}).get("table"),
+                                   f"{BULK_FILES[prefix]['description']} ({prefix})")
                 continue
             info = BULK_FILES[prefix]
             log.info(f"  Loading {info['description']} ({prefix})...")
@@ -1538,8 +1574,8 @@ def build_database(cycles: list[int]):
             if _shutdown:
                 break
             if csv_key not in verified.get(cycle, (set(), set()))[1]:
-                log.error(f"  [MISSING-INPUT] {csv_info['description']} ({csv_key}, cycle {cycle}): "
-                          f"skipped — input absent/unreadable, table left untouched")
+                _log_skipped_input(cycle, csv_key, CSV_TABLE_BY_KEY.get(csv_key),
+                                   f"{csv_info['description']} ({csv_key}, cycle {cycle})")
                 continue
             log.info(f"  Loading {csv_info['description']} ({csv_key}, cycle {cycle})...")
             t0 = time.time()

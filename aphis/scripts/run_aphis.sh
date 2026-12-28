@@ -14,6 +14,8 @@
 #   ./run_aphis.sh --skip-pdfs  # Skip PDF downloads (fastest)
 #   ./run_aphis.sh --pdfs-only  # Only download PDFs
 #   ./run_aphis.sh --db-only    # Only rebuild database
+#   ./run_aphis.sh --resume     # Keep the extraction state: finish a run that stopped partway (default: every run
+#                               # extracts afresh, the earlier state kept under a dated name)
 #
 
 set -euo pipefail
@@ -27,18 +29,33 @@ mkdir -p "$LOG_DIR"
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
 LOG_FILE="$LOG_DIR/run_${TIMESTAMP}.log"
 
+# The refusal stop (the drafting chat's call, relays datadawn green #22-#24, on the owner's July words recorded in
+# decisions_log §1050: "if we get any sense they do anything to stop us we stop period"). lib/aura_client.py writes
+# REFUSAL_MARKER on a 401/403/429/451 or a block page and its step exits
+# REFUSED_RC; the run stops there and says so, and no later run fetches while the marker exists. The refusal goes to
+# the agency through the owner (§1050); the marker is moved aside (kept, under a dated name) only on his word.
+# A step whose requests end "source unavailable" too often in a row (a 5xx, a timeout or a reset; the client's 5xx
+# bound, relay datadawn green #24) exits UNAVAILABLE_RC with no marker: the run stops there, and the next run starts
+# as normal. Every fetching step goes through the client: 01-04 and Phase 4b (relay #23 item 2, #24 items 2-3).
+# Test: selftest_aphis_refusal_stop.py.
+REFUSED_RC=77
+UNAVAILABLE_RC=75
+REFUSAL_MARKER="$LOG_DIR/SOURCE_REFUSED.json"
+
 # Parse arguments
 SKIP_PDFS=false
 PDFS_ONLY=false
 DB_ONLY=false
+RESUME=false
 
 for arg in "$@"; do
     case $arg in
         --skip-pdfs) SKIP_PDFS=true ;;
         --pdfs-only) PDFS_ONLY=true ;;
         --db-only) DB_ONLY=true ;;
+        --resume) RESUME=true ;;
         --help)
-            echo "Usage: $0 [--skip-pdfs|--pdfs-only|--db-only]"
+            echo "Usage: $0 [--skip-pdfs|--pdfs-only|--db-only] [--resume]"
             exit 0
             ;;
         *)
@@ -67,6 +84,11 @@ run_script() {
     else
         local exit_code=$?
         log "=== FAILED: $name (exit code $exit_code) ==="
+        if [ "$exit_code" -eq "$REFUSED_RC" ]; then
+            log "=== STOPPED: SOURCE REFUSED during $name — decisions_log §419: we stop; no later step runs, and no fetch runs while $REFUSAL_MARKER exists. The refusal goes to the agency through the owner (§1050). ==="
+        elif [ "$exit_code" -eq "$UNAVAILABLE_RC" ]; then
+            log "=== STOPPED: SOURCE UNAVAILABLE during $name — its requests ended 5xx, timed out or were reset too often in a row (the client's 5xx bound); no marker, so the next run starts as normal ==="
+        fi
         return $exit_code
     fi
 }
@@ -276,6 +298,14 @@ if $DB_ONLY; then
     exit 0
 fi
 
+# Every mode below fetches from the source: none starts while a refusal stands (the refusal stop, above).
+if [ -e "$REFUSAL_MARKER" ]; then
+    log "=== STOPPED: SOURCE REFUSED earlier — decisions_log §419: we stop; this run fetches nothing while $REFUSAL_MARKER exists. The refusal goes to the agency through the owner (§1050); move the marker aside (kept, under a dated name) only on his word. The marker: ==="
+    head -c 1200 "$REFUSAL_MARKER" | tee -a "$LOG_FILE"
+    echo | tee -a "$LOG_FILE"
+    exit "$REFUSED_RC"
+fi
+
 if $PDFS_ONLY; then
     run_script "Download PDFs" "$SCRIPT_DIR/04_download_pdfs.py"
     log "Done (PDFs only)."
@@ -284,6 +314,30 @@ fi
 
 # Phase 1: Discover actions
 run_script "Action Discovery" "$SCRIPT_DIR/01_discover_actions.py"
+
+# Phase 2 starts with no finished-category state (relay datadawn green #19 item 3; maintainer's decision 282, decisions_log
+# §973 A2). 02_extract_all.py skips every category its state file marks completed, and nothing cleared that file
+# between runs, so the 12-15 monthly logged OK and fetched no inspections. Each run sets the earlier state aside under
+# the run's own stamp (the run log's), kept and never deleted (user-level rule 16); --resume keeps it in place, to
+# finish a run that stopped partway. Test: selftest_aphis_fresh_state.py.
+STATE_FILE="$LOG_DIR/extraction_state.json"
+if $RESUME; then
+    log "Extraction state: --resume, so $STATE_FILE stays as it is"
+elif [[ -e "$STATE_FILE" ]]; then
+    kept_state="$LOG_DIR/extraction_state.${TIMESTAMP}.json"
+    if [[ -e "$kept_state" ]]; then
+        log "STOP: $kept_state already exists, so the earlier extraction state was not set aside"
+        exit 1
+    fi
+    mv -- "$STATE_FILE" "$kept_state"
+    if [[ -e "$STATE_FILE" || ! -e "$kept_state" ]]; then
+        log "STOP: the earlier extraction state was not set aside as $kept_state"
+        exit 1
+    fi
+    log "Extraction state: the earlier run's kept as $kept_state; this run extracts every category afresh"
+else
+    log "Extraction state: none in place; this run extracts every category"
+fi
 
 # Phase 2: Extract all categories
 run_script "Bulk Extraction" "$SCRIPT_DIR/02_extract_all.py"
@@ -298,9 +352,14 @@ fi
 
 # Phase 4b: USDA's answers for served reports this extraction no longer lists (decisions_log §859, §862; owner
 # queue 1016). Before the build, which reads them and marks a carried report "No longer posted by USDA" only on two
-# answers a day apart. Its failure never stops the build: the build marks from the file as it stands.
-if ! run_script "Source-state lookups" "$SCRIPT_DIR/confirm_aphis_source_state.py"; then
-    log "WARNING: the source-state lookups failed; the build marks from aphis_source_confirmations.json as it stands"
+# answers a day apart. Its failure never stops the build: the build marks from the file as it stands. A refusal does
+# stop the run (relay datadawn green #23 item 2): the build does not run, and nothing more is fetched.
+rc_4b=0
+run_script "Source-state lookups" "$SCRIPT_DIR/confirm_aphis_source_state.py" || rc_4b=$?
+if [[ $rc_4b -eq $REFUSED_RC ]]; then
+    exit "$REFUSED_RC"
+elif [[ $rc_4b -ne 0 ]]; then
+    log "WARNING: the source-state lookups failed (exit $rc_4b); the build marks from aphis_source_confirmations.json as it stands"
 fi
 
 # Phase 5: Build database, then the certificate check and the populate step

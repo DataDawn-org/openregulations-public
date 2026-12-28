@@ -15,11 +15,15 @@ Handles:
 import hashlib
 import json
 import logging
+import os
 import re
+import sys
+import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -30,6 +34,10 @@ logger = logging.getLogger(__name__)
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 RAW_DIR = BASE_DIR / "raw"
 STATE_DIR = BASE_DIR / "logs"
+# The declared agent: decisions_log §419 A1's string (the owner's 166), on every outside fetch (owner queue 1721; relay
+# datadawn green #28). A source that refuses it stops the fetch and goes to the agency through the owner, never back to
+# an old or browser string (§419's term; §1050).
+USER_AGENT = "Mozilla/5.0 (compatible; DataDawn/1.0; +https://datadawn.org)"
 
 # Both domains point to the same Salesforce instance
 CANDIDATE_BASES = [
@@ -84,6 +92,283 @@ def _is_throttle(text: str) -> bool:
     return any(m in text for m in THROTTLE_MARKERS)
 
 
+# ── The refusal stop (the drafting chat's call, relays datadawn green #22-#24, on the owner's July words recorded in
+#    decisions_log §1050: "if we get any sense they do anything to stop us we stop period"; the refusal goes to the
+#    agency through the owner, §1050). A refusal is HTTP
+#    401, 403, 429 or 451, or a short block page: the throttle page above, or an access-denied / rejected-request page.
+#    It stops every fetch on the first response, of every process: the session raises SourceRefused (a SystemExit,
+#    exit 77, so no fetcher's `except Exception` can swallow it) and writes REFUSAL_MARKER, which every request checks
+#    before it is sent, in this run and every later one, until a person moves it aside on the owner's word. A block
+#    page counts at any status (relay datadawn green #23 item 2). Every APHIS fetcher sends through this module: 01 and
+#    02 through AuraClient, 03 and 04 through guarded_session(), Phase 4b (confirm_aphis_source_state.py) through
+#    before_send() and check_answer() (relay #24 item 3). Test: selftest_aphis_refusal_stop.py. ──
+REFUSAL_STATUSES = frozenset({401, 403, 429, 451})
+# The Aura API never answers "content has been deleted" for a search, so there it is the throttle page (round 1). A
+# report's own link does answer it when USDA takes the report down: that is Phase 4b's answer (confirm's
+# DELETED_MARKER), so for downloads it is no refusal.
+PAGE_BLOCK_MARKERS = ("Unable to Process Request", "Access Denied", "Request Rejected", "requested URL was rejected")
+BLOCK_MARKERS = THROTTLE_MARKERS + PAGE_BLOCK_MARKERS[1:]
+BLOCK_PAGE_MAX = 4096          # bytes: a block page is short; a body declared or found longer is never read for markers
+REFUSED_EXIT = 77
+REFUSAL_MARKER = STATE_DIR / "SOURCE_REFUSED.json"
+
+# ── The 5xx bound (relay datadawn green #24 item 1). A 500/502/503/504, a timeout or a reset is no refusal: a GET is
+#    retried, at most STATUS_RETRIES times, never sooner than the source's Retry-After and never after a wait over
+#    MAX_WAIT. A Retry-After over MAX_WAIT is not waited for: that request, and every request before the time the
+#    source asked for, ends "source unavailable" unsent. A POST is never resent here (urllib3 never resent one either);
+#    the caller's own retry goes through before_send(), so it too waits for the source's time. A request that ends
+#    "source unavailable" raises SourceUnavailableError (a requests.RequestException, so the fetchers' handlers treat it
+#    as before); UNAVAILABLE_LIMIT of them in a row, in this process, end the step: SourceUnavailable, exit 75, no
+#    marker, and the next run starts as normal. Any other answer resets the count. 02's pool has one worker
+#    (02_extract_all.py MAX_WORKERS), so its count runs over every prefix in order; any process's count ends its step.
+RETRY_STATUSES = frozenset({500, 502, 503, 504})
+STATUS_RETRIES = 3             # as the session's urllib3 Retry(total=3) did
+BACKOFF = (0, 2, 4)            # s before each retry with no Retry-After: urllib3's backoff_factor=1
+MAX_WAIT = 120                 # s
+UNAVAILABLE_LIMIT = 5
+UNAVAILABLE_EXIT = 75          # EX_TEMPFAIL
+_monotonic = time.monotonic
+_sleep = time.sleep
+_state_lock = threading.Lock()
+_unavailable_run = 0           # requests in a row that ended "source unavailable", in this process
+_not_before = 0.0              # _monotonic() before which no request is sent: the source's own Retry-After
+_unavailable_stop = None       # set once SourceUnavailable is raised: the rest of this process sends nothing
+
+
+class SourceStop(SystemExit):
+    """A stop no fetcher's `except Exception` can swallow: SourceRefused or SourceUnavailable."""
+
+
+class SourceRefused(SourceStop):
+    """The source refused us. A SystemExit with code REFUSED_EXIT: it passes every `except Exception`, and a process
+    that doesn't catch it by name exits 77. Picklable, so a process-pool worker's refusal reaches the parent."""
+
+    def __init__(self, reason: str):
+        super().__init__(REFUSED_EXIT)
+        self.reason = reason
+
+    def __reduce__(self):
+        return (SourceRefused, (self.reason,))
+
+    def __str__(self):
+        return f"source refused: {self.reason}"
+
+
+class SourceUnavailable(SourceStop):
+    """UNAVAILABLE_LIMIT requests in a row ended "source unavailable": the step ends, exit 75, with no marker."""
+
+    def __init__(self, reason: str):
+        super().__init__(UNAVAILABLE_EXIT)
+        self.reason = reason
+
+    def __reduce__(self):
+        return (SourceUnavailable, (self.reason,))
+
+    def __str__(self):
+        return f"source unavailable: {self.reason}"
+
+
+class SourceUnavailableError(requests.RequestException):
+    """One request ended "source unavailable" (a 5xx after its retries, a Retry-After over MAX_WAIT, a timeout or a
+    reset). The fetchers handle it as any failed request; the run bound is counted here."""
+
+
+def block_in(status: int, body: bytes, markers=BLOCK_MARKERS) -> Optional[str]:
+    """What refusal a status and a (short) body carry ('HTTP 403', 'block page: Access Denied'), or None."""
+    if status in REFUSAL_STATUSES:
+        return f"HTTP {status}"
+    if body is not None and len(body) <= BLOCK_PAGE_MAX:
+        text = body.decode("utf-8", "replace")
+        for m in markers:
+            if m in text:
+                return f"block page: {m}"
+    return None
+
+
+def _short_body(resp: requests.Response) -> Optional[bytes]:
+    """The body, when it can be a block page; None when it is declared longer than BLOCK_PAGE_MAX (never read). A
+    streamed body with no length is read whole here; the caller's iter_content then gives the same bytes."""
+    cl = (resp.headers.get("Content-Length") or "").strip()
+    if cl.isdigit() and int(cl) > BLOCK_PAGE_MAX:
+        return None
+    return resp.content
+
+
+def refusal_in(resp: requests.Response, markers=BLOCK_MARKERS) -> Optional[str]:
+    """What refusal a response carries, at any status, or None."""
+    if resp.status_code in REFUSAL_STATUSES:
+        return f"HTTP {resp.status_code}"
+    return block_in(resp.status_code, _short_body(resp), markers)
+
+
+def retry_after_s(headers) -> Optional[float]:
+    """The Retry-After a response carries, in seconds (a number or an HTTP date), or None."""
+    v = headers.get("Retry-After") if headers is not None else None
+    if v is None:
+        return None
+    v = str(v).strip()
+    if re.fullmatch(r"\d+", v):
+        return float(v)
+    try:
+        from email.utils import parsedate_to_datetime
+        when = parsedate_to_datetime(v)
+        return max(0.0, (when - datetime.now(timezone.utc)).total_seconds())
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return None
+
+
+def _where(url: str) -> str:
+    p = urlsplit(url)
+    return f"{p.scheme}://{p.netloc}{p.path}"          # never the query string
+
+
+def record_refusal(why: str, method: str, url: str) -> None:
+    """Write REFUSAL_MARKER (the first refusal is kept; a later one doesn't overwrite it) and log the stop."""
+    rec = {
+        "when": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "why": why,
+        "request": f"{method} {_where(url)}",
+        "program": Path(sys.argv[0]).name if sys.argv and sys.argv[0] else "",
+        "pid": os.getpid(),
+        "rule": "decisions_log §419: we stop. The refusal goes to the agency through the owner (§1050); no fetch "
+                "runs while this file exists. Clear it only on his word, by moving it aside under a dated name.",
+    }
+    try:
+        REFUSAL_MARKER.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(REFUSAL_MARKER, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        with os.fdopen(fd, "w") as f:
+            json.dump(rec, f, indent=2)
+            f.write("\n")
+    except FileExistsError:
+        pass
+    logger.critical(f"SOURCE REFUSED ({why} on {method} {_where(url)}): stopping every fetch (decisions_log §419); "
+                    f"marker {REFUSAL_MARKER}")
+
+
+def note_unavailable(method: str, url: str, why: str) -> None:
+    """Count one request that ended "source unavailable"; the UNAVAILABLE_LIMIT-th in a row raises SourceUnavailable."""
+    global _unavailable_run, _unavailable_stop
+    with _state_lock:
+        _unavailable_run += 1
+        n = _unavailable_run
+        if n >= UNAVAILABLE_LIMIT and _unavailable_stop is None:
+            _unavailable_stop = f"{n} requests in a row; the last: {why} on {method} {_where(url)}"
+    logger.warning(f"SOURCE UNAVAILABLE ({why}) on {method} {_where(url)}: {n} in a row (the step ends at "
+                   f"{UNAVAILABLE_LIMIT})")
+    if n >= UNAVAILABLE_LIMIT:
+        logger.critical(f"SOURCE UNAVAILABLE: {n} requests in a row; this step ends (exit {UNAVAILABLE_EXIT}, no "
+                        "marker); the next run starts as normal")
+        raise SourceUnavailable(_unavailable_stop)
+
+
+def _note_answer() -> None:
+    global _unavailable_run
+    with _state_lock:
+        _unavailable_run = 0
+
+
+def _ask_not_before(seconds: float) -> None:
+    global _not_before
+    with _state_lock:
+        _not_before = max(_not_before, _monotonic() + seconds)
+
+
+def before_send(method: str, url: str) -> bool:
+    """Call before every request. Raises SourceRefused while REFUSAL_MARKER exists. Waits out the source's own
+    Retry-After when it ends at most MAX_WAIT from now; when it ends later, the request is not sent: it counts as
+    ended "source unavailable" and False is returned (or SourceUnavailable raised at the limit). True: send it."""
+    if REFUSAL_MARKER.exists():
+        logger.critical(f"SOURCE REFUSED earlier (marker {REFUSAL_MARKER}): not sending {method} {_where(url)}")
+        raise SourceRefused(f"marker present: {REFUSAL_MARKER}")
+    if _unavailable_stop is not None:
+        raise SourceUnavailable(_unavailable_stop)
+    with _state_lock:
+        wait = _not_before - _monotonic()
+    if wait > MAX_WAIT:
+        note_unavailable(method, url, f"not sent: the source asked to wait {wait:.0f} s more (Retry-After), over "
+                                      f"the {MAX_WAIT} s bound")
+        return False
+    if wait > 0:
+        _sleep(wait)
+    return True
+
+
+def check_answer(method: str, url: str, status: int, headers, body: Optional[bytes], markers=BLOCK_MARKERS) -> str:
+    """Judge one answer. A refusal writes the marker and raises SourceRefused. A 5xx returns "unavailable" (its
+    Retry-After, if any, is kept for before_send); anything else resets the run count and returns "ok"."""
+    why = block_in(status, body, markers)
+    if why:
+        record_refusal(why, method, url)
+        raise SourceRefused(f"{why} on {method} {_where(url)}")
+    if status in RETRY_STATUSES:
+        ra = retry_after_s(headers)
+        if ra is not None:
+            _ask_not_before(ra)
+        return "unavailable"
+    _note_answer()
+    return "ok"
+
+
+class _GuardedSession(requests.Session):
+    """A session that refuses to send while REFUSAL_MARKER exists, stops on a refusal (at any status), and bounds 5xx
+    retries and the run (the 5xx bound above). block_markers: BLOCK_MARKERS for the Aura API, PAGE_BLOCK_MARKERS for
+    downloads (guarded_session)."""
+
+    def __init__(self, block_markers=BLOCK_MARKERS):
+        super().__init__()
+        self.block_markers = tuple(block_markers)
+
+    def request(self, method, url, *args, **kwargs):
+        resend = method.upper() in Retry.DEFAULT_ALLOWED_METHODS        # GET and the other idempotent ones; not POST
+        for attempt in range(STATUS_RETRIES + 1):
+            if not before_send(method, url):
+                raise SourceUnavailableError(f"source unavailable: not sent ({method} {_where(url)}); the source "
+                                             f"asked for longer than {MAX_WAIT} s")
+            try:
+                resp = super().request(method, url, *args, **kwargs)
+            except (requests.ConnectionError, requests.Timeout) as e:
+                note_unavailable(method, url, type(e).__name__)
+                raise
+            if resp.status_code in REFUSAL_STATUSES:
+                body = None
+            else:
+                body = _short_body(resp)
+            if check_answer(method, url, resp.status_code, resp.headers, body, self.block_markers) == "ok":
+                return resp
+            resp.close()
+            ra = retry_after_s(resp.headers)
+            if ra is not None and ra > MAX_WAIT:
+                why = f"HTTP {resp.status_code}, Retry-After {ra:.0f} s, over the {MAX_WAIT} s bound: not retried"
+            elif not resend:
+                why = f"HTTP {resp.status_code} on a {method}, never resent here"
+            elif attempt == STATUS_RETRIES:
+                why = f"HTTP {resp.status_code} after {STATUS_RETRIES} retries"
+            else:
+                if ra is None and BACKOFF[attempt]:
+                    _sleep(BACKOFF[attempt])            # with a Retry-After, before_send waits for it
+                continue
+            note_unavailable(method, url, why)
+            raise SourceUnavailableError(f"source unavailable: {why} ({method} {_where(url)})")
+        raise AssertionError("unreachable")
+
+
+def _mount(session: requests.Session) -> None:
+    # urllib3 retries a failed connection, never a status: the session above judges every answer first (a refusal stops
+    # at once, a block page at any status included), then retries a 5xx within its own bound.
+    retry = Retry(total=3, backoff_factor=1, status_forcelist=(), respect_retry_after_header=False)
+    for prefix in ("https://", "http://"):
+        session.mount(prefix, HTTPAdapter(max_retries=retry))
+
+
+def guarded_session(block_markers=PAGE_BLOCK_MARKERS) -> requests.Session:
+    """The session 03 and 04 download through: the declared agent and nothing else in its headers (as their own
+    sessions sent), under the refusal stop and the 5xx bound."""
+    session = _GuardedSession(block_markers)
+    _mount(session)
+    session.headers["User-Agent"] = USER_AGENT
+    return session
+
+
 class AuraClient:
     """Client for the APHIS Public Search Tool's Salesforce Aura API."""
 
@@ -95,16 +380,10 @@ class AuraClient:
         self._last_request_time = 0.0
 
     def _build_session(self) -> requests.Session:
-        session = requests.Session()
-        retry_strategy = Retry(
-            total=3,
-            backoff_factor=1,
-            status_forcelist=[429, 500, 502, 503, 504],
-        )
-        adapter = HTTPAdapter(max_retries=retry_strategy)
-        session.mount("https://", adapter)
+        session = _GuardedSession(BLOCK_MARKERS)
+        _mount(session)          # a 5xx is retried by the session within the 5xx bound; a refusal never is (the stop)
         session.headers.update({
-            "User-Agent": "openregs-aphis-extractor/1.0 (public interest research)",
+            "User-Agent": USER_AGENT,
             "Accept": "application/json",
         })
         return session
@@ -233,10 +512,8 @@ class AuraClient:
                         time.sleep(RETRY_DELAY)
                     continue
 
-                if _is_throttle(resp.text):
-                    logger.warning("THROTTLED (200 + error page) — backing off 60s")
-                    time.sleep(60)
-                    continue
+                # The throttle page (200 + error page) was backed off and retried here; it is a refusal now, and the
+                # session has already stopped on it (the refusal stop; _GuardedSession).
                 data = resp.json()
 
                 # Check for Aura framework errors

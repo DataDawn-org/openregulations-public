@@ -87,47 +87,48 @@
     and USDA animal welfare inspections &mdash; all searchable.
     Built by <a href="https://datadawn.org">DataDawn</a>.
   </p>
+  <p style="margin-top:0.75rem">Need whole tables? Every table is in our weekly downloads (gzipped SQLite, with checksums): <a href="https://datadawn.org/downloads">datadawn.org/downloads</a>.</p>
 </div>
 
+{# The openregs totals: each is counted when the page is read, by a query of its own. One that can't be read (an error, more than a second,
+   the service busy) or comes back 0 leaves its card out: never a zero, never an older number, and the page still answers.
+   One more total is one more line in this list: table, label, small line under it, shown or not. These four were approved (decisions_log §1184, §1184 A1).
+   The comments one is what we hold, not all there are, and its label has to say so (§118). Test: deploy/selftest_homepage_counts.py #}
+{% set totals = [
+  ("federal_register", "Federal Register Documents since 1994", "", true),
+  ("dockets", "Regulations.gov Dockets", "", true),
+  ("presidential_documents", "Executive Orders & Proclamations", "also counted in Federal Register Documents", true),
+  ("comments", "Regulations.gov Comments We Hold", "", true),
+] %}
 <div class="stats-grid">
+  {% for table, label, note, shown in totals if shown %}
+    {% set r = urls.ds.client.get("/openregs.json?_shape=arrayfirst&_timelimit=1000&sql=select+count(*)+from+" ~ table) %}
+    {% set n = r.json()[0] if r.status_code == 200 else 0 %}
+    {% if n %}
+      <div class="stat-card">
+        <div class="number">{{ "{:,}".format(n) }}</div>
+        <div class="label">{{ label }}</div>
+        {% if note %}<div class="asof">{{ note }}</div>{% endif %}
+      </div>
+    {% endif %}
+  {% endfor %}
+  {# the APHIS cards read their counts and newest inspection date themselves #}
   {% for db in databases %}
     {% for table in db.tables_and_views_truncated %}
-      {% if db.name == "openregs" and table.name == "federal_register" %}
-        <div class="stat-card">
-          <div class="number">{{ "{:,}".format(table.count or 0) }}</div>
-          <div class="label">Federal Register Documents</div>
-        </div>
-      {% endif %}
-      {% if db.name == "openregs" and table.name == "comments" %}
-        <div class="stat-card">
-          <div class="number">{{ "{:,}".format(table.count or 0) }}</div>
-          <div class="label">Public Comments</div>
-        </div>
-      {% endif %}
-      {% if db.name == "openregs" and table.name == "dockets" %}
-        <div class="stat-card">
-          <div class="number">{{ "{:,}".format(table.count or 0) }}</div>
-          <div class="label">Regulatory Dockets</div>
-        </div>
-      {% endif %}
-      {% if db.name == "openregs" and table.name == "presidential_documents" %}
-        <div class="stat-card">
-          <div class="number">{{ "{:,}".format(table.count or 0) }}</div>
-          <div class="label">Executive Orders & Proclamations</div>
-        </div>
-      {% endif %}
       {% if db.name == "aphis" and table.name == "facilities" %}
+        {% set a = urls.ds.get_database("aphis").execute("select (select count(*) from facilities) facilities, (select count(*) from inspections) inspections, (select max(inspection_date) from inspections where inspection_date <= date('now')) through").first() %}
         <div class="stat-card">
-          <div class="number">{{ "{:,}".format(table.count or 0) }}</div>
+          <div class="number">{{ "{:,}".format(a["facilities"]) }}</div>
           <div class="label">APHIS Facilities</div>
-          <div class="asof">data as of 2026-03-02</div>
+          {% if a["through"] %}<div class="asof">data through {{ a["through"] }}</div>{% endif %}
         </div>
       {% endif %}
       {% if db.name == "aphis" and table.name == "inspections" %}
+        {% set a = urls.ds.get_database("aphis").execute("select (select count(*) from facilities) facilities, (select count(*) from inspections) inspections, (select max(inspection_date) from inspections where inspection_date <= date('now')) through").first() %}
         <div class="stat-card">
-          <div class="number">{{ "{:,}".format(table.count or 0) }}</div>
+          <div class="number">{{ "{:,}".format(a["inspections"]) }}</div>
           <div class="label">APHIS Inspections</div>
-          <div class="asof">data as of 2026-03-02</div>
+          {% if a["through"] %}<div class="asof">data through {{ a["through"] }}</div>{% endif %}
         </div>
       {% endif %}
     {% endfor %}

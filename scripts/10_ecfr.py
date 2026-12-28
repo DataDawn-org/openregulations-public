@@ -63,138 +63,204 @@ TITLES = {
     50: "Wildlife and Fisheries",
 }
 
-# Agency mapping by CFR title and chapter
-AGENCY_MAP = {
-    # Title 7: Agriculture (USDA sub-agencies)
-    (7, None):       "USDA",    # Subtitle A / Office of the Secretary
-    (7, "I"):        "AMS",     # Agricultural Marketing Service
-    (7, "II"):       "FNS",     # Food and Nutrition Service
-    (7, "III"):      "APHIS",   # Animal and Plant Health Inspection Service
-    (7, "IV"):       "RMA",     # Risk Management Agency
-    (7, "V"):        "ARS",     # Agricultural Research Service
-    (7, "VI"):       "NRCS",    # Natural Resources Conservation Service
-    (7, "VII"):      "FSA",     # Farm Service Agency
-    (7, "VIII"):     "AMS",     # Grain Inspection (now under AMS)
-    (7, "IX"):       "AMS",     # Marketing Orders
-    (7, "X"):        "AMS",     # Federal Milk Orders
-    (7, "XI"):       "AMS",     # Research & Promotion
-    (7, "XIV"):      "CCC",     # Commodity Credit Corporation
-    (7, "XV"):       "FAS",     # Foreign Agricultural Service
-    (7, "XVII"):     "RUS",     # Rural Utilities Service
-    (7, "XVIII"):    "RHS",     # Rural Housing Service
-    (7, "XXV"):      "USDA",    # Office of Advocacy and Outreach
-    (7, "XXVI"):     "USDA",    # Office of Budget and Program Analysis
-    (7, "XXVII"):    "USDA",    # Office of Procurement and Property Management
-    (7, "XXVIII"):   "USDA",    # Office of Operations
-    (7, "XXIX"):     "USDA",    # Office of Energy Policy
-    (7, "XXX"):      "USDA",    # Office of the Chief Economist
-    (7, "XXXI"):     "USDA",    # Office of Civil Rights
-    (7, "XXXII"):    "USDA",    # Office of the Chief Financial Officer
-    (7, "XXXIII"):   "USDA",    # Office of Transportation
-    (7, "XXXIV"):    "NIFA",    # National Institute of Food and Agriculture
-    (7, "XXXV"):     "RHS",     # Rural Housing Service
-    (7, "XXXVI"):    "NASS",    # National Agricultural Statistics Service
-    (7, "XXXVII"):   "ERS",     # Economic Research Service
-    (7, "XXXVIII"):  "USDA",    # World Agricultural Outlook Board
-    (7, "XLII"):     "RBS",     # Rural Business-Cooperative Service
-    (7, "L"):        "RBS",     # Rural Business-Cooperative Service
-    # Title 9: Animals and Animal Products
-    (9, "I"):        "APHIS",
-    (9, "II"):       "AMS",     # Packers & Stockyards (now under AMS)
-    (9, "III"):      "FSIS",    # Food Safety and Inspection Service
-    # Title 10: Energy
-    (10, "I"):       "NRC",     # Nuclear Regulatory Commission
-    (10, "II"):      "DOE",     # Department of Energy
-    (10, "III"):     "DOE",     # Department of Energy
-    (10, "X"):       "DOE",     # DOE (includes FERC)
-    (10, "XVII"):    "DNFSB",   # Defense Nuclear Facilities Safety Board
-    # Title 14: Aeronautics and Space
-    (14, "I"):       "FAA",     # Federal Aviation Administration
-    (14, "II"):      "FAA",     # Office of Space Transportation
-    (14, "III"):     "FAA",     # Commercial Space Transportation
-    (14, "V"):       "NASA",    # National Aeronautics and Space Administration
-    # Title 15: Commerce and Foreign Trade
-    (15, None):      "DOC",     # Department of Commerce (default)
-    (15, "I"):       "BIS",     # Bureau of Industry and Security
-    (15, "II"):      "NIST",    # National Institute of Standards and Technology
-    (15, "III"):     "ITA",     # International Trade Administration
-    (15, "IV"):      "FTZ",     # Foreign-Trade Zones Board
-    (15, "VII"):     "BIS",     # Bureau of Industry and Security
-    (15, "IX"):      "NOAA",    # National Oceanic and Atmospheric Administration
-    (15, "XX"):      "NIST",    # Office of NIST
-    # Title 17: Commodity and Securities Exchanges
-    (17, "I"):       "CFTC",    # Commodity Futures Trading Commission
-    (17, "II"):      "SEC",     # Securities and Exchange Commission
-    (17, "IV"):      "SEC",     # SEC (specific regulations)
-    # Title 20: Employees' Benefits
-    (20, "I"):       "SSA",     # Social Security Administration
-    (20, "II"):      "SSA",     # Social Security Administration (Office of Hearings)
-    (20, "III"):     "SSA",     # Social Security Administration
-    (20, "V"):       "DOL",     # Employment and Training Administration
-    (20, "VI"):      "DOL",     # Office of Workers' Compensation Programs
-    (20, "VII"):     "DOL",     # Benefits Review Board
-    (20, "VIII"):    "JBEA",    # Joint Board for Enrollment of Actuaries
-    (20, "IX"):      "SSA-OIG", # Office of the Inspector General, SSA
-    # Title 21: Food and Drugs
-    (21, "I"):       "FDA",
-    (21, "II"):      "DEA",     # Drug Enforcement Administration
-    (21, "III"):     "ONDCP",   # Office of National Drug Control Policy
-    # Title 24: Housing and Urban Development
-    (24, None):      "HUD",     # HUD owns all of Title 24
-    # Title 28: Judicial Administration
-    (28, "I"):       "DOJ",     # Department of Justice
-    (28, "III"):     "BOP",     # Federal Prison Industries (Bureau of Prisons)
-    (28, "V"):       "BOP",     # Bureau of Prisons
-    (28, "VIII"):    "CSOSA",   # Court Services and Offender Supervision Agency
-    # Title 29: Labor
-    (29, None):      "DOL",     # Department of Labor (default)
-    (29, "I"):       "OWCP",    # Office of Workers' Compensation Programs
-    (29, "IV"):      "OFCCP",   # Office of Federal Contract Compliance Programs
-    (29, "V"):       "DOL-WHD", # Wage and Hour Division
-    (29, "X"):       "NMB",     # National Mediation Board
-    (29, "XII"):     "FMCS",    # Federal Mediation and Conciliation Service
-    (29, "XIV"):     "EEOC",    # Equal Employment Opportunity Commission
-    (29, "XVII"):    "OSHA",    # Occupational Safety and Health Administration
-    (29, "XX"):      "OSHA",    # OSH Review Commission
-    (29, "XXV"):     "PBGC",    # Pension Benefit Guaranty Corporation
-    (29, "XXVII"):   "FLRA",    # Federal Labor Relations Authority
-    (29, "XL"):      "PBGC",    # Pension Benefit Guaranty Corporation
-    # Title 33: Navigation and Navigable Waters
-    (33, "I"):       "USCG",    # United States Coast Guard
-    (33, "II"):      "USACE",   # US Army Corps of Engineers
-    (33, "IV"):      "USACE",   # Army Corps of Engineers (Civil Works)
-    # Title 34: Education
-    (34, None):      "ED",      # Department of Education
-    # Title 38: Pensions, Bonuses, and Veterans' Relief
-    (38, "I"):       "VA",      # Department of Veterans Affairs
-    # Title 40: Protection of Environment
-    (40, None):      "EPA",     # EPA owns all of Title 40
-    # Title 44: Emergency Management and Assistance
-    (44, "I"):       "FEMA",    # Federal Emergency Management Agency
-    (44, "IV"):      "DHS",     # Department of Homeland Security
-    # Title 46: Shipping
-    (46, "I"):       "USCG",    # United States Coast Guard
-    (46, "II"):      "FMC",     # Federal Maritime Commission
-    (46, "III"):     "USCG",    # Coast Guard (Proceedings)
-    (46, "IV"):      "FMC",     # Federal Maritime Commission
-    # Title 49: Transportation
-    (49, "A"):       "DOT",     # DOT Office of the Secretary (Subtitle A)
-    (49, "I"):       "PHMSA",   # Pipeline and Hazardous Materials Safety Admin
-    (49, "II"):      "FRA",     # Federal Railroad Administration
-    (49, "III"):     "FHWA",    # Federal Highway Admin / FMCSA
-    (49, "V"):       "NHTSA",   # National Highway Traffic Safety Admin
-    (49, "VI"):      "FTA",     # Federal Transit Administration
-    (49, "VIII"):    "NTSB",    # National Transportation Safety Board
-    (49, "X"):       "STB",     # Surface Transportation Board
-    (49, "XII"):     "TSA",     # Transportation Security Administration
-    # Title 50: Wildlife and Fisheries
-    (50, "I"):       "FWS",
-    (50, "II"):      "NOAA",    # National Marine Fisheries Service
-    (50, "III"):     "NOAA",    # International Fishing Regulations
-    (50, "IV"):      "FWS",
-    (50, "V"):       "MMC",     # Marine Mammal Commission
-    (50, "VI"):      "FWS",
+# The agency each chapter names in its own heading, reviewed chapter by chapter (relay datadawn blue #9 item 1): (title, the chapter's number,
+# or its subtitle's where there is no chapter) -> (agency, the heading as reviewed, without "(CONTINUED)"; both headings, where two volumes print the chapter differently). The agency is our agency_map code for the
+# body the heading names first; a part of a department with no code there has the department's; an independent body has its usual initials.
+# A chapter that isn't here, or whose heading has changed, holds that title's update (see parse_title): read the new heading, correct the entry,
+# then run `10_ecfr.py --parse-only --titles N`. eCFR's own agency list can't replace this one: it gives 50 CFR chapter VI, NOAA's, to FWS.
+CHAPTERS = {
+    # Title 7
+    (7, "Subtitle A"): ("USDA", "Subtitle A—Office of the Secretary of Agriculture"),
+    (7, "I"): ("AMS", "CHAPTER I—AGRICULTURAL MARKETING SERVICE (STANDARDS, INSPECTIONS, MARKETING PRACTICES), DEPARTMENT OF AGRICULTURE"),
+    (7, "II"): ("FNS", "CHAPTER II—FOOD AND NUTRITION ADMINISTRATION, DEPARTMENT OF AGRICULTURE"),
+    (7, "III"): ("APHIS", "CHAPTER III—ANIMAL AND PLANT HEALTH INSPECTION SERVICE, DEPARTMENT OF AGRICULTURE"),
+    (7, "IV"): ("RMA", "CHAPTER IV—FEDERAL CROP INSURANCE CORPORATION, DEPARTMENT OF AGRICULTURE"),
+    (7, "V"): ("ARS", "CHAPTER V—AGRICULTURAL RESEARCH SERVICE, DEPARTMENT OF AGRICULTURE"),
+    (7, "VI"): ("NRCS", "CHAPTER VI—NATURAL RESOURCES CONSERVATION SERVICE, DEPARTMENT OF AGRICULTURE"),
+    (7, "VII"): ("FSA", "CHAPTER VII—FARM SERVICE AGENCY, DEPARTMENT OF AGRICULTURE"),
+    (7, "VIII"): ("AMS", "CHAPTER VIII—AGRICULTURAL MARKETING SERVICE (FEDERAL GRAIN INSPECTION SERVICE, FAIR TRADE PRACTICES PROGRAM), DEPARTMENT OF AGRICULTURE"),
+    (7, "IX"): ("AMS", "CHAPTER IX—AGRICULTURAL MARKETING SERVICE (MARKETING AGREEMENTS AND ORDERS; FRUITS, VEGETABLES, NUTS), DEPARTMENT OF AGRICULTURE"),
+    (7, "X"): ("AMS", "CHAPTER X—AGRICULTURAL MARKETING SERVICE (MARKETING AGREEMENTS AND ORDERS; MILK), DEPARTMENT OF AGRICULTURE"),
+    (7, "XI"): ("AMS", "CHAPTER XI—AGRICULTURAL MARKETING SERVICE (MARKETING AGREEMENTS AND ORDERS; MISCELLANEOUS COMMODITIES), DEPARTMENT OF AGRICULTURE"),
+    (7, "XIV"): ("CCC", "CHAPTER XIV—COMMODITY CREDIT CORPORATION, DEPARTMENT OF AGRICULTURE"),
+    (7, "XV"): ("FAS", "CHAPTER XV—FOREIGN AGRICULTURAL SERVICE, DEPARTMENT OF AGRICULTURE"),
+    (7, "XVII"): ("RUS", "CHAPTER XVII—RURAL UTILITIES SERVICE, DEPARTMENT OF AGRICULTURE"),
+    (7, "XVIII"): ("RHS", "CHAPTER XVIII—RURAL HOUSING SERVICE, RURAL BUSINESS-COOPERATIVE SERVICE, AND RURAL UTILITIES SERVICE, DEPARTMENT OF AGRICULTURE",
+        "CHAPTER XVIII—RURAL HOUSING SERVICE, RURAL BUSINESS-COOPERATIVE SERVICE, RURAL UTILITIES SERVICE, AND FARM SERVICE AGENCY, DEPARTMENT OF AGRICULTURE"),
+    (7, "XXI"): ("USDA", "CHAPTER XXI—OFFICE OF ENERGY AND ENVIRONMENTAL POLICY, DEPARTMENT OF AGRICULTURE"),
+    (7, "XXV"): ("USDA", "CHAPTER XXV—OFFICE OF ADVOCACY AND OUTREACH, DEPARTMENT OF AGRICULTURE"),
+    (7, "XXVI"): ("USDA", "CHAPTER XXVI—OFFICE OF INSPECTOR GENERAL, DEPARTMENT OF AGRICULTURE"),
+    (7, "XXVII"): ("USDA", "CHAPTER XXVII—OFFICE OF INFORMATION RESOURCES MANAGEMENT, DEPARTMENT OF AGRICULTURE"),
+    (7, "XXVIII"): ("USDA", "CHAPTER XXVIII—OFFICE OF OPERATIONS, DEPARTMENT OF AGRICULTURE"),
+    (7, "XXIX"): ("USDA", "CHAPTER XXIX—OFFICE OF ENERGY POLICY AND NEW USES, DEPARTMENT OF AGRICULTURE"),
+    (7, "XXX"): ("USDA", "CHAPTER XXX—OFFICE OF THE CHIEF FINANCIAL OFFICER, DEPARTMENT OF AGRICULTURE"),
+    (7, "XXXI"): ("USDA", "CHAPTER XXXI—OFFICE OF ENVIRONMENTAL QUALITY, DEPARTMENT OF AGRICULTURE"),
+    (7, "XXXII"): ("USDA", "CHAPTER XXXII—OFFICE OF PROCUREMENT AND PROPERTY MANAGEMENT, DEPARTMENT OF AGRICULTURE"),
+    (7, "XXXIII"): ("USDA", "CHAPTER XXXIII—OFFICE OF TRANSPORTATION, DEPARTMENT OF AGRICULTURE"),
+    (7, "XXXIV"): ("NIFA", "CHAPTER XXXIV—NATIONAL INSTITUTE OF FOOD AND AGRICULTURE"),
+    (7, "XXXV"): ("RHS", "CHAPTER XXXV—RURAL HOUSING SERVICE, DEPARTMENT OF AGRICULTURE"),
+    (7, "XXXVI"): ("NASS", "CHAPTER XXXVI—NATIONAL AGRICULTURAL STATISTICS SERVICE, DEPARTMENT OF AGRICULTURE"),
+    (7, "XXXVII"): ("ERS", "CHAPTER XXXVII—ECONOMIC RESEARCH SERVICE, DEPARTMENT OF AGRICULTURE"),
+    (7, "XXXVIII"): ("USDA", "CHAPTER XXXVIII—WORLD AGRICULTURAL OUTLOOK BOARD, DEPARTMENT OF AGRICULTURE"),
+    (7, "XLII"): ("RBS", "CHAPTER XLII—RURAL BUSINESS-COOPERATIVE SERVICE, DEPARTMENT OF AGRICULTURE"),
+    (7, "L"): ("RBS", "CHAPTER L—RURAL BUSINESS-COOPERATIVE SERVICE, RURAL HOUSING SERVICE, AND RURAL UTILITIES SERVICE, DEPARTMENT OF AGRICULTURE"),
+    # Title 9
+    (9, "I"): ("APHIS", "CHAPTER I—ANIMAL AND PLANT HEALTH INSPECTION SERVICE, DEPARTMENT OF AGRICULTURE"),
+    (9, "II"): ("AMS", "CHAPTER II—AGRICULTURAL MARKETING SERVICE (FAIR TRADE PRACTICES PROGRAM), DEPARTMENT OF AGRICULTURE"),
+    (9, "III"): ("FSIS", "CHAPTER III—FOOD SAFETY AND INSPECTION SERVICE, DEPARTMENT OF AGRICULTURE"),
+    # Title 10
+    (10, "I"): ("NRC", "CHAPTER I—NUCLEAR REGULATORY COMMISSION"),
+    (10, "II"): ("DOE", "CHAPTER II—DEPARTMENT OF ENERGY"),
+    (10, "III"): ("DOE", "CHAPTER III—DEPARTMENT OF ENERGY"),
+    (10, "X"): ("DOE", "CHAPTER X—DEPARTMENT OF ENERGY (GENERAL PROVISIONS)"),
+    (10, "XIII"): ("NWTRB", "CHAPTER XIII—NUCLEAR WASTE TECHNICAL REVIEW BOARD"),
+    (10, "XVII"): ("DNFSB", "CHAPTER XVII—DEFENSE NUCLEAR FACILITIES SAFETY BOARD"),
+    (10, "XVIII"): ("NILLRWC", "CHAPTER XVIII—NORTHEAST INTERSTATE LOW-LEVEL RADIOACTIVE WASTE COMMISSION"),
+    # Title 14
+    (14, "I"): ("FAA", "CHAPTER I—FEDERAL AVIATION ADMINISTRATION, DEPARTMENT OF TRANSPORTATION"),
+    (14, "II"): ("DOT", "CHAPTER II—OFFICE OF THE SECRETARY, DEPARTMENT OF TRANSPORTATION (AVIATION PROCEEDINGS)"),
+    (14, "III"): ("FAA", "CHAPTER III—COMMERCIAL SPACE TRANSPORTATION, FEDERAL AVIATION ADMINISTRATION, DEPARTMENT OF TRANSPORTATION"),
+    (14, "V"): ("NASA", "CHAPTER V—NATIONAL AERONAUTICS AND SPACE ADMINISTRATION"),
+    (14, "VI"): ("ATSB", "CHAPTER VI—AIR TRANSPORTATION SYSTEM STABILIZATION"),
+    # Title 15
+    (15, "Subtitle A"): ("DOC", "Subtitle A—Office of the Secretary of Commerce"),
+    (15, "I"): ("DOC", "CHAPTER I—BUREAU OF THE CENSUS, DEPARTMENT OF COMMERCE"),
+    (15, "II"): ("NIST", "CHAPTER II—NATIONAL INSTITUTE OF STANDARDS AND TECHNOLOGY, DEPARTMENT OF COMMERCE"),
+    (15, "III"): ("ITA", "CHAPTER III—INTERNATIONAL TRADE ADMINISTRATION, DEPARTMENT OF COMMERCE"),
+    (15, "IV"): ("FTZ", "CHAPTER IV—FOREIGN-TRADE ZONES BOARD, DEPARTMENT OF COMMERCE"),
+    (15, "VII"): ("BIS", "CHAPTER VII—BUREAU OF INDUSTRY AND SECURITY, DEPARTMENT OF COMMERCE"),
+    (15, "VIII"): ("DOC", "CHAPTER VIII—BUREAU OF ECONOMIC ANALYSIS, DEPARTMENT OF COMMERCE"),
+    (15, "IX"): ("NOAA", "CHAPTER IX—NATIONAL OCEANIC AND ATMOSPHERIC ADMINISTRATION, DEPARTMENT OF COMMERCE"),
+    (15, "XI"): ("DOC", "CHAPTER XI—NATIONAL TECHNICAL INFORMATION SERVICE, DEPARTMENT OF COMMERCE"),
+    (15, "XIV"): ("DOC", "CHAPTER XIV—MINORITY BUSINESS DEVELOPMENT AGENCY"),
+    (15, "XV"): ("DOC", "CHAPTER XV—OFFICE OF THE UNDER-SECRETARY FOR ECONOMIC AFFAIRS, DEPARTMENT OF COMMERCE"),
+    (15, "XX"): ("USTR", "CHAPTER XX—OFFICE OF THE UNITED STATES TRADE REPRESENTATIVE"),
+    # Title 17
+    (17, "I"): ("CFTC", "CHAPTER I—COMMODITY FUTURES TRADING COMMISSION"),
+    (17, "II"): ("SEC", "CHAPTER II—SECURITIES AND EXCHANGE COMMISSION"),
+    (17, "IV"): ("TREAS", "CHAPTER IV—DEPARTMENT OF THE TREASURY"),
+    # Title 20
+    (20, "I"): ("DOL", "CHAPTER I—OFFICE OF WORKERS' COMPENSATION PROGRAMS, DEPARTMENT OF LABOR"),
+    (20, "II"): ("RRB", "CHAPTER II—RAILROAD RETIREMENT BOARD"),
+    (20, "III"): ("SSA", "CHAPTER III—SOCIAL SECURITY ADMINISTRATION"),
+    (20, "IV"): ("DOL", "CHAPTER IV—EMPLOYEES' COMPENSATION APPEALS BOARD, DEPARTMENT OF LABOR"),
+    (20, "V"): ("DOL", "CHAPTER V—EMPLOYMENT AND TRAINING ADMINISTRATION, DEPARTMENT OF LABOR"),
+    (20, "VI"): ("DOL", "CHAPTER VI—OFFICE OF WORKERS' COMPENSATION PROGRAMS, DEPARTMENT OF LABOR"),
+    (20, "VII"): ("DOL", "CHAPTER VII—BENEFITS REVIEW BOARD, DEPARTMENT OF LABOR"),
+    (20, "VIII"): ("JBEA", "CHAPTER VIII—JOINT BOARD FOR THE ENROLLMENT OF ACTUARIES"),
+    (20, "IX"): ("VETS", "CHAPTER IX—OFFICE OF THE ASSISTANT SECRETARY FOR VETERANS' EMPLOYMENT AND TRAINING SERVICE, DEPARTMENT OF LABOR"),
+    # Title 21
+    (21, "I"): ("FDA", "CHAPTER I—FOOD AND DRUG ADMINISTRATION, DEPARTMENT OF HEALTH AND HUMAN SERVICES"),
+    (21, "II"): ("DEA", "CHAPTER II—DRUG ENFORCEMENT ADMINISTRATION, DEPARTMENT OF JUSTICE"),
+    (21, "III"): ("ONDCP", "CHAPTER III—OFFICE OF NATIONAL DRUG CONTROL POLICY"),
+    # Title 24
+    (24, "Subtitle A"): ("HUD", "Subtitle A—Office of the Secretary, Department of Housing and Urban Development"),
+    (24, "I"): ("HUD", "CHAPTER I—OFFICE OF ASSISTANT SECRETARY FOR EQUAL OPPORTUNITY, DEPARTMENT OF HOUSING AND URBAN DEVELOPMENT"),
+    (24, "II"): ("HUD", "CHAPTER II—OFFICE OF ASSISTANT SECRETARY FOR HOUSING—FEDERAL HOUSING COMMISSIONER, DEPARTMENT OF HOUSING AND URBAN DEVELOPMENT"),
+    (24, "III"): ("HUD", "CHAPTER III—GOVERNMENT NATIONAL MORTGAGE ASSOCIATION, DEPARTMENT OF HOUSING AND URBAN DEVELOPMENT"),
+    (24, "IV"): ("HUD", "CHAPTER IV—OFFICE OF HOUSING AND OFFICE OF MULTIFAMILY HOUSING ASSISTANCE RESTRUCTURING, DEPARTMENT OF HOUSING AND URBAN DEVELOPMENT"),
+    (24, "V"): ("HUD", "CHAPTER V—OFFICE OF ASSISTANT SECRETARY FOR COMMUNITY PLANNING AND DEVELOPMENT, DEPARTMENT OF HOUSING AND URBAN DEVELOPMENT"),
+    (24, "VII"): ("HUD", "CHAPTER VII—OFFICE OF THE SECRETARY, DEPARTMENT OF HOUSING AND URBAN DEVELOPMENT (HOUSING ASSISTANCE PROGRAMS AND PUBLIC AND INDIAN HOUSING PROGRAMS)"),
+    (24, "VIII"): ("HUD", "CHAPTER VIII—OFFICE OF THE ASSISTANT SECRETARY FOR HOUSING-FEDERAL HOUSING COMMISSIONER, DEPARTMENT OF HOUSING AND URBAN DEVELOPMENT (SECTION 8 HOUSING ASSISTANCE PROGRAMS, SECTION 202 DIRECT LOAN PROGRAM, SECTION 202 SUPPORTIVE HOUSING FOR THE ELDERLY PROGRAM AND SECTION 811 SUPPORTIVE HOUSING FOR PERSONS WITH DISABILITIES PROGRAM)"),
+    (24, "IX"): ("HUD", "CHAPTER IX—OFFICE OF ASSISTANT SECRETARY FOR PUBLIC AND INDIAN HOUSING, DEPARTMENT OF HOUSING AND URBAN DEVELOPMENT"),
+    (24, "XII"): ("HUD", "CHAPTER XII—OFFICE OF INSPECTOR GENERAL, DEPARTMENT OF HOUSING AND URBAN DEVELOPMENT"),
+    (24, "XX"): ("HUD", "CHAPTER XX—OFFICE OF ASSISTANT SECRETARY FOR HOUSING—FEDERAL HOUSING COMMISSIONER, DEPARTMENT OF HOUSING AND URBAN DEVELOPMENT"),
+    (24, "XXV"): ("NEIGHBOR", "CHAPTER XXV—NEIGHBORHOOD REINVESTMENT CORPORATION"),
+    # Title 28
+    (28, "I"): ("DOJ", "CHAPTER I—DEPARTMENT OF JUSTICE"),
+    (28, "III"): ("BOP", "CHAPTER III—FEDERAL PRISON INDUSTRIES, INC., DEPARTMENT OF JUSTICE"),
+    (28, "V"): ("BOP", "CHAPTER V—BUREAU OF PRISONS, DEPARTMENT OF JUSTICE"),
+    (28, "VI"): ("DOJ", "CHAPTER VI—OFFICES OF INDEPENDENT COUNSEL, DEPARTMENT OF JUSTICE"),
+    (28, "VII"): ("OIC", "CHAPTER VII—OFFICE OF INDEPENDENT COUNSEL"),
+    (28, "VIII"): ("CSOSA", "CHAPTER VIII—COURT SERVICES AND OFFENDER SUPERVISION AGENCY FOR THE DISTRICT OF COLUMBIA"),
+    (28, "IX"): ("NCPPCC", "CHAPTER IX—NATIONAL CRIME PREVENTION AND PRIVACY COMPACT COUNCIL"),
+    (28, "XI"): ("DOJ", "CHAPTER XI—DEPARTMENT OF JUSTICE AND DEPARTMENT OF STATE"),
+    # Title 29
+    (29, "Subtitle A"): ("DOL", "Subtitle A—Office of the Secretary of Labor"),
+    (29, "I"): ("NLRB", "CHAPTER I—NATIONAL LABOR RELATIONS BOARD"),
+    (29, "II"): ("DOL", "CHAPTER II—OFFICE OF LABOR-MANAGEMENT STANDARDS, DEPARTMENT OF LABOR"),
+    (29, "III"): ("NRAB", "CHAPTER III—NATIONAL RAILROAD ADJUSTMENT BOARD"),
+    (29, "IV"): ("DOL", "CHAPTER IV—OFFICE OF LABOR-MANAGEMENT STANDARDS, DEPARTMENT OF LABOR"),
+    (29, "V"): ("DOL-WHD", "CHAPTER V—WAGE AND HOUR DIVISION, DEPARTMENT OF LABOR"),
+    (29, "IX"): ("CICBC", "CHAPTER IX—CONSTRUCTION INDUSTRY COLLECTIVE BARGAINING COMMISSION"),
+    (29, "X"): ("NMB", "CHAPTER X—NATIONAL MEDIATION BOARD"),
+    (29, "XII"): ("FMCS", "CHAPTER XII—FEDERAL MEDIATION AND CONCILIATION SERVICE"),
+    (29, "XIV"): ("EEOC", "CHAPTER XIV—EQUAL EMPLOYMENT OPPORTUNITY COMMISSION"),
+    (29, "XVII"): ("OSHA", "CHAPTER XVII—OCCUPATIONAL SAFETY AND HEALTH ADMINISTRATION, DEPARTMENT OF LABOR"),
+    (29, "XX"): ("OSHRC", "CHAPTER XX—OCCUPATIONAL SAFETY AND HEALTH REVIEW COMMISSION"),
+    (29, "XXV"): ("EBSA", "CHAPTER XXV—EMPLOYEE BENEFITS SECURITY ADMINISTRATION, DEPARTMENT OF LABOR"),
+    (29, "XXVII"): ("FMSHRC", "CHAPTER XXVII—FEDERAL MINE SAFETY AND HEALTH REVIEW COMMISSION"),
+    (29, "XL"): ("PBGC", "CHAPTER XL—PENSION BENEFIT GUARANTY CORPORATION"),
+    # Title 33
+    (33, "I"): ("USCG", "CHAPTER I—COAST GUARD, DEPARTMENT OF HOMELAND SECURITY"),
+    (33, "II"): ("USACE", "CHAPTER II—CORPS OF ENGINEERS, DEPARTMENT OF THE ARMY, DEPARTMENT OF DEFENSE"),
+    (33, "IV"): ("DOT", "CHAPTER IV—GREAT LAKES ST. LAWRENCE SEAWAY DEVELOPMENT CORPORATION, DEPARTMENT OF TRANSPORTATION"),
+    # Title 34
+    (34, "Subtitle A"): ("ED", "Subtitle A—Office of the Secretary, Department of Education"),
+    (34, "I"): ("ED", "CHAPTER I—OFFICE FOR CIVIL RIGHTS, DEPARTMENT OF EDUCATION"),
+    (34, "II"): ("ED", "CHAPTER II—OFFICE OF ELEMENTARY AND SECONDARY EDUCATION, DEPARTMENT OF EDUCATION"),
+    (34, "III"): ("ED", "CHAPTER III—OFFICE OF SPECIAL EDUCATION AND REHABILITATIVE SERVICES, DEPARTMENT OF EDUCATION"),
+    (34, "IV"): ("ED", "CHAPTER IV—OFFICE OF CAREER, TECHNICAL, AND ADULT EDUCATION, DEPARTMENT OF EDUCATION"),
+    (34, "VI"): ("ED", "CHAPTER VI—OFFICE OF POSTSECONDARY EDUCATION, DEPARTMENT OF EDUCATION"),
+    (34, "XII"): ("NCD", "CHAPTER XII—NATIONAL COUNCIL ON DISABILITY"),
+    # Title 38
+    (38, "I"): ("VA", "CHAPTER I—DEPARTMENT OF VETERANS AFFAIRS"),
+    (38, "II"): ("AFRH", "CHAPTER II—ARMED FORCES RETIREMENT HOME"),
+    # Title 40
+    (40, "I"): ("EPA", "CHAPTER I—ENVIRONMENTAL PROTECTION AGENCY"),
+    (40, "IV"): ("EPA", "CHAPTER IV—ENVIRONMENTAL PROTECTION AGENCY AND DEPARTMENT OF JUSTICE"),
+    (40, "V"): ("CEQ", "CHAPTER V—COUNCIL ON ENVIRONMENTAL QUALITY"),
+    (40, "VI"): ("CSB", "CHAPTER VI—CHEMICAL SAFETY AND HAZARD INVESTIGATION BOARD"),
+    (40, "VII"): ("EPA", "CHAPTER VII—ENVIRONMENTAL PROTECTION AGENCY AND DEPARTMENT OF DEFENSE; UNIFORM NATIONAL DISCHARGE STANDARDS FOR VESSELS OF THE ARMED FORCES"),
+    (40, "VIII"): ("GCERC", "CHAPTER VIII—GULF COAST ECOSYSTEM RESTORATION COUNCIL"),
+    (40, "IX"): ("FPISC", "CHAPTER IX—FEDERAL PERMITTING IMPROVEMENT STEERING COUNCIL"),
+    # Title 44
+    (44, "I"): ("FEMA", "CHAPTER I—FEDERAL EMERGENCY MANAGEMENT AGENCY, DEPARTMENT OF HOMELAND SECURITY"),
+    (44, "IV"): ("DOC", "CHAPTER IV—DEPARTMENT OF COMMERCE AND DEPARTMENT OF TRANSPORTATION"),
+    # Title 46
+    (46, "I"): ("USCG", "CHAPTER I—COAST GUARD, DEPARTMENT OF HOMELAND SECURITY"),
+    (46, "II"): ("MARAD", "CHAPTER II—MARITIME ADMINISTRATION, DEPARTMENT OF TRANSPORTATION"),
+    (46, "III"): ("USCG", "CHAPTER III—COAST GUARD (GREAT LAKES PILOTAGE), DEPARTMENT OF HOMELAND SECURITY"),
+    (46, "IV"): ("FMC", "CHAPTER IV—FEDERAL MARITIME COMMISSION"),
+    # Title 49
+    (49, "A"): ("DOT", "Subtitle A—Office of the Secretary of Transportation"),
+    (49, "I"): ("PHMSA", "CHAPTER I—PIPELINE AND HAZARDOUS MATERIALS SAFETY ADMINISTRATION, DEPARTMENT OF TRANSPORTATION"),
+    (49, "II"): ("FRA", "CHAPTER II—FEDERAL RAILROAD ADMINISTRATION, DEPARTMENT OF TRANSPORTATION"),
+    (49, "III"): ("FMCSA", "CHAPTER III—FEDERAL MOTOR CARRIER SAFETY ADMINISTRATION, DEPARTMENT OF TRANSPORTATION"),
+    (49, "IV"): ("USCG", "CHAPTER IV—COAST GUARD, DEPARTMENT OF HOMELAND SECURITY"),
+    (49, "V"): ("NHTSA", "CHAPTER V—NATIONAL HIGHWAY TRAFFIC SAFETY ADMINISTRATION, DEPARTMENT OF TRANSPORTATION"),
+    (49, "VI"): ("FTA", "CHAPTER VI—FEDERAL TRANSIT ADMINISTRATION, DEPARTMENT OF TRANSPORTATION"),
+    (49, "VII"): ("AMTRAK", "CHAPTER VII—NATIONAL RAILROAD PASSENGER CORPORATION (AMTRAK)"),
+    (49, "VIII"): ("NTSB", "CHAPTER VIII—NATIONAL TRANSPORTATION SAFETY BOARD"),
+    (49, "X"): ("STB", "CHAPTER X—SURFACE TRANSPORTATION BOARD"),
+    (49, "XII"): ("TSA", "CHAPTER XII—TRANSPORTATION SECURITY ADMINISTRATION, DEPARTMENT OF HOMELAND SECURITY"),
+    # Title 50
+    (50, "I"): ("FWS", "CHAPTER I—UNITED STATES FISH AND WILDLIFE SERVICE, DEPARTMENT OF THE INTERIOR"),
+    (50, "II"): ("NOAA", "CHAPTER II—NATIONAL MARINE FISHERIES SERVICE, NATIONAL OCEANIC AND ATMOSPHERIC ADMINISTRATION, DEPARTMENT OF COMMERCE"),
+    (50, "III"): ("NOAA", "CHAPTER III—INTERNATIONAL FISHING AND RELATED ACTIVITIES"),
+    (50, "IV"): ("FWS", "CHAPTER IV—JOINT REGULATIONS (UNITED STATES FISH AND WILDLIFE SERVICE, DEPARTMENT OF THE INTERIOR AND NATIONAL MARINE FISHERIES SERVICE, NATIONAL OCEANIC AND ATMOSPHERIC ADMINISTRATION, DEPARTMENT OF COMMERCE); ENDANGERED SPECIES COMMITTEE REGULATIONS"),
+    (50, "V"): ("MMC", "CHAPTER V—MARINE MAMMAL COMMISSION"),
+    (50, "VI"): ("NOAA", "CHAPTER VI—FISHERY CONSERVATION AND MANAGEMENT, NATIONAL OCEANIC AND ATMOSPHERIC ADMINISTRATION, DEPARTMENT OF COMMERCE"),
 }
+
+
+# An authority or source line that names its sections: "Sections 28.401 to 28.451 issued under ..."
+NAMES_SECTIONS = re.compile(r"Sec(?:tions?|s?\.)\s+(\d+\.[\w.-]*)\s+(?:to|through)\s+(\d+\.[\w.-]*\w)")
+
+
+def names_section(line, number):
+    """False only when the line names a run of sections and this one isn't in it."""
+    m = NAMES_SECTIONS.match(line)
+    if not m:
+        return True
+    first, last, this = ([(0, int(x)) if x.isdigit() else (1, x) for x in re.findall(r"\d+|[a-z]+", n.lower())] for n in (*m.groups(), number))
+    return first <= this <= last
+
+
+def heading_key(text):
+    """A chapter heading as it is compared: capitals, letters and digits only, without the "(CONTINUED)" a later volume adds."""
+    return re.sub(r"[^A-Z0-9]+", " ", text.upper().replace("(CONTINUED)", " ")).strip()
+
 
 # === Logging ===
 LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -270,6 +336,37 @@ def clean_text(text):
     return text
 
 
+HEAD_BLOCKS = {"P", "HED1", "HD1", "HD2", "HD3", "HD4", "HD5"}   # a second heading, or a volume's part range, set inside a HEAD
+
+
+def head_text(elem):
+    """A heading whole: the text of the tags inside it too (italics, subscripts, fractions), which head.text alone cut off. A footnote's
+    number is left out: a <SU> of digits that a <FTREF> follows, or that ends the heading."""
+    runs = []   # [text, is it a superscript number, is it a footnote reference]
+
+    def walk(e):
+        for child in e:
+            if child.tag == "FTREF":
+                runs.append(["", False, True])
+            elif child.tag not in HEAD_BLOCKS:
+                if child.tag == "FR" and runs and runs[-1][0][-1:].isdigit():
+                    runs.append([" ", False, False])   # 6<FR>1/2</FR> is 6 1/2, not 61/2
+                runs.append([child.text or "", child.tag == "SU" and (child.text or "").strip().isdigit(), False])
+                walk(child)
+            runs.append([child.tail or "", False, False])
+
+    runs.append([elem.text or "", False, False])
+    walk(elem)
+    kept = []
+    for i, (text, number, _) in enumerate(runs):
+        if number:
+            after = next((r for r in runs[i + 1:] if r[2] or r[0].strip()), None)
+            if after is None or after[2]:
+                continue
+        kept.append(text)
+    return clean_text("".join(kept))
+
+
 def auth_source_text(elem):
     """Citation text of an AUTH/SOURCE/SECAUTH element. Both shapes occur in
     the wild: part-level AUTH/SOURCE usually wrap the citation in PSPACE, while
@@ -289,33 +386,69 @@ def auth_source_text(elem):
     return clean_text(" ".join(p for p in parts if p))
 
 
-def extract_section_text(section_elem):
-    """Extract readable text from a section element.
+def table_text(table):
+    """A table as text: one line a row, its cells in order with " | " between them (an empty cell keeps its place)."""
+    lines = []
+    for row in table.iter("TR"):
+        cells = [clean_text(get_text(cell)) for cell in row if cell.tag in ("TH", "TD")]
+        if any(cells):
+            lines.append(" | ".join(cells))
+    return "\n".join(lines)
 
-    A quoted block (EXTRACT) is taken whole, once: everything inside it is
-    skipped by the walk, so its paragraphs are not appended a second time
-    (they were before 2026-12, 3,264 of 123,415 sections; green's
-    data-quality item 1.4, relay datadawn blue #33 item 1).
+
+# What a section holds that is not its text: its heading, amendment citations and authority have columns of their own, and an XREF beside the
+# paragraphs is eCFR's own link to an amendment still to come.
+NOT_TEXT = ("HEAD", "SECTNO", "CITA", "SECAUTH", "AUTH", "XREF")
+PARAGRAPHS = ("P", "FP", "P-1", "P-2", "P-3", "FP-1", "FP-2", "EXTRACT")
+
+
+def extract_section_text(section_elem):
+    """Everything a section says, block by block in the source's order, each block once.
+
+    Paragraphs and quoted blocks (EXTRACT) are taken whole, as before. Tables, which the walk used to skip (relay datadawn blue #9 item 1), come
+    as rows; so do the notes, inner headings, captions and approval lines it skipped, among them the "Effective Date Note" that says a quoted
+    text isn't in force yet.
     """
-    inside_extract = set()
-    for block in section_elem.iter('EXTRACT'):
-        for inner in block.iter():
-            if inner is not block:
-                inside_extract.add(id(inner))
     parts = []
-    for elem in section_elem.iter():
-        if id(elem) in inside_extract:
-            continue  # already in its EXTRACT's text
-        if elem.tag in ('HEAD', 'SECTNO'):
-            continue  # Skip headings, we store them separately
-        if elem.tag in ('P', 'FP', 'P-1', 'P-2', 'P-3', 'FP-1', 'FP-2'):
-            text = get_text(elem)
-            if text.strip():
-                parts.append(text.strip())
-        elif elem.tag == 'EXTRACT':
-            text = get_text(elem)
-            if text.strip():
-                parts.append(text.strip())
+
+    def add(text):
+        if text and text.strip():
+            parts.append(text.strip())
+
+    def whole(elem):
+        """One block's text; a table inside it comes as rows, with the words before and after it as blocks of their own."""
+        if elem.find(".//TABLE") is None:
+            add(get_text(elem))
+            return
+        run = []
+
+        def go(e):
+            run.append(e.text or "")
+            for child in e:
+                if child.tag == "TABLE":
+                    add(" ".join(run))
+                    run.clear()
+                    add(table_text(child))
+                else:
+                    go(child)
+                run.append(child.tail or "")
+
+        go(elem)
+        add(" ".join(run))
+
+    def walk(elem):
+        for child in elem:
+            if child.tag in NOT_TEXT and not (child.tag == "HEAD" and elem is not section_elem):   # a quoted later version keeps its heading
+                pass
+            elif child.tag == "TABLE":
+                add(table_text(child))
+            elif child.tag in PARAGRAPHS or (child.text or "").strip():
+                whole(child)
+            else:
+                walk(child)   # a wrapper with no words of its own: a table's DIV, a NOTE
+            add(child.tail)
+
+    walk(section_elem)
     return "\n\n".join(parts)
 
 
@@ -324,68 +457,75 @@ def parse_title(xml_path, title_num):
     log.info(f"Parsing Title {title_num} ({TITLES[title_num]})...")
 
     sections = []
-    # Track the current hierarchy as we parse
-    hierarchy = {
-        "subtitle": "", "chapter": "", "subchapter": "",
-        "part": "", "part_name": "", "subpart": "", "subpart_name": "",
-    }
+    unreviewed = {}   # a chapter's number -> its heading, where CHAPTERS doesn't have it
 
     # Use iterparse for memory efficiency (Title 40 is 153 MB)
     context = iterparse(str(xml_path), events=("start", "end"))
 
-    current_path = []
     section_count = 0
-    part_auth = ""
-    part_source = ""
+    # The DIVs open around the current element, outermost first. What a section is told about its part, subpart, authority and source comes from
+    # here. Each is read when its element ENDS: at a DIV's start event its heading may not have arrived yet, which left part names blank or cut
+    # wherever a read ended there. The authority and source lines ("auth", "source") each DIV keeps three times:
+    #   own   printed in it before anything it contains: they hold for all its sections
+    #   then  what a section goes back to once a subpart inside it has closed: that subpart's own (the source closes some subparts before their
+    #         last sections, 29 CFR 1910 subpart Z before its first)
+    #   now   the lines of the last heading that holds no section itself, or printed after it: they hold for the sections that follow, until the
+    #         next such heading; a line that names its sections, for those only
+    open_divs = []
+    NONE = {"auth": "", "source": ""}
+    parts_own = {}   # a part's own lines, for its next volume, which may not print them again (40 CFR part 52's fourth)
+
+    def nearest(div_type):
+        return next((d for d in reversed(open_divs) if d["type"] == div_type), {"n": "", "head": ""})
+
+    def line_for(field, number):
+        """The authority or source line that holds for a section, from its own DIV out to its part."""
+        for d in reversed(open_divs):
+            for kept in ("now", "then"):
+                if d[kept][field] and names_section(d[kept][field], number):
+                    return d[kept][field]
+            if d["own"][field]:
+                return d["own"][field]
+            if d["type"] == "PART":
+                return parts_own.get(d["n"], NONE)[field]
+        return ""
+
+    def closed(d):
+        """A DIV has ended: what it leaves to the sections that come after it in the DIV around it."""
+        if d["type"] == "PART":
+            parts_own[d["n"]] = {k: d["own"][k] or parts_own.get(d["n"], NONE)[k] for k in NONE}
+        around = open_divs[-1] if open_divs else None
+        if around is None:
+            return
+        around["holds_section"] = around["holds_section"] or d["holds_section"]
+        around["holds_div"] = True
+        if d["type"] == "SUBPART":
+            around.update(subpart=d, then={k: d["then"][k] or d["own"][k] for k in NONE}, now=dict(d["now"]))
+        elif d["type"] == "SUBJGRP" and not d["holds_section"]:
+            around["now"] = dict(d["own"])
 
     for event, elem in context:
+        div_type = elem.get("TYPE", "") if elem.tag.startswith("DIV") else ""
         if event == "start":
-            current_path.append(elem.tag)
-            div_type = elem.get("TYPE", "")
-
-            if elem.tag.startswith("DIV") and div_type:
-                identifier = elem.get("N", "")
-                node = elem.get("NODE", "")
-
-                if div_type == "SUBTITLE":
-                    hierarchy["subtitle"] = identifier
-                elif div_type == "CHAPTER":
-                    hierarchy["chapter"] = identifier
-                    hierarchy["subchapter"] = ""
-                elif div_type == "SUBCHAP":
-                    hierarchy["subchapter"] = identifier
-                elif div_type == "PART":
-                    hierarchy["part"] = identifier
-                    hierarchy["subpart"] = ""
-                    hierarchy["subpart_name"] = ""
-                    part_auth = ""
-                    part_source = ""
-                    # Get part heading
-                    head = elem.find("HEAD")
-                    hierarchy["part_name"] = clean_text(head.text) if head is not None and head.text else ""
-                elif div_type == "SUBPART":
-                    hierarchy["subpart"] = identifier
-                    head = elem.find("HEAD")
-                    hierarchy["subpart_name"] = clean_text(head.text) if head is not None and head.text else ""
+            if div_type:
+                if div_type == "SUBPART" and open_divs:
+                    open_divs[-1].update(then=dict(NONE), now=dict(NONE))
+                open_divs.append({"type": div_type, "n": elem.get("N", "").strip(), "head": "", "own": dict(NONE), "then": dict(NONE), "now": dict(NONE),
+                                  "subpart": None, "holds_div": False, "holds_section": div_type == "SECTION"})
 
         elif event == "end":
-            div_type = elem.get("TYPE", "") if elem.tag.startswith("DIV") else ""
-
-            # Capture part-level authority and source at the AUTH/SOURCE end
-            # events themselves: they close before the part's sections do, so
-            # the values are set for every section in the part. The old capture
-            # at PART end fired only AFTER all sections had already emitted --
-            # part_auth/part_source were always "" at emit time (#310 defect 1).
-            # part_auth/part_source reset at the next PART start.
-            if elem.tag == "AUTH":
-                part_auth = auth_source_text(elem) or part_auth
-            elif elem.tag == "SOURCE":
-                part_source = auth_source_text(elem) or part_source
+            if open_divs:
+                here = open_divs[-1]
+                if elem.tag == "HEAD":
+                    here["head"] = here["head"] or head_text(elem)
+                elif elem.tag in ("AUTH", "SOURCE"):
+                    field, line = elem.tag.lower(), auth_source_text(elem)
+                    if line:
+                        here["now" if here["holds_div"] else "own"][field] = line
 
             # Process sections (DIV8 TYPE="SECTION")
             if div_type == "SECTION":
-                head_elem = elem.find("HEAD")
-                heading = clean_text(head_elem.text) if head_elem is not None and head_elem.text else ""
+                heading = open_divs[-1]["head"]
 
                 # The eCFR bulk XML carries the section number in the DIV8 N
                 # attribute (N="§ 1.1"); SECTNO is a govinfo annual-CFR element
@@ -412,20 +552,21 @@ def parse_title(xml_path, title_num):
 
                 # Section-level authority (SECAUTH carries direct text, not
                 # PSPACE -- #310 defect 2; auth_source_text handles both)
-                sec_auth = auth_source_text(elem.find(".//SECAUTH"))
+                sec_auth = " ".join(t for t in (auth_source_text(e) for e in elem.iter("SECAUTH")) if t)
 
                 # Amendment citations
-                cita_elem = elem.find(".//CITA")
-                amendments = clean_text(get_text(cita_elem)) if cita_elem is not None else ""
+                amendments = clean_text(" ".join(get_text(e) for e in elem.iter("CITA")))
 
                 # Full text
                 full_text = extract_section_text(elem)
 
-                # Determine agency
-                chapter = hierarchy["chapter"]
-                agency = AGENCY_MAP.get((title_num, chapter))
-                if agency is None:
-                    agency = AGENCY_MAP.get((title_num, None), "")
+                # The agency its chapter names (its subtitle, where there is no chapter)
+                chapter, part = nearest("CHAPTER"), nearest("PART")
+                subpart = next((d for d in open_divs if d["type"] == "SUBPART"), None) or part.get("subpart") or {"n": "", "head": ""}
+                holder = chapter if chapter["n"] else nearest("SUBTITLE")
+                agency, *reviewed = CHAPTERS.get((title_num, holder["n"]), ("",))
+                if heading_key(holder["head"]) not in map(heading_key, reviewed):
+                    unreviewed[holder["n"]] = holder["head"]
 
                 # section_id stays NODE-based unconditionally: the number branch
                 # never fired historically (section_num was always empty), so
@@ -437,17 +578,17 @@ def parse_title(xml_path, title_num):
                     "section_id": section_id,
                     "title_number": title_num,
                     "title_name": TITLES[title_num],
-                    "chapter": hierarchy["chapter"],
-                    "subchapter": hierarchy["subchapter"],
-                    "part_number": hierarchy["part"],
-                    "part_name": hierarchy["part_name"],
-                    "subpart": hierarchy["subpart"],
-                    "subpart_name": hierarchy["subpart_name"],
+                    "chapter": chapter["n"],
+                    "subchapter": nearest("SUBCHAP")["n"],
+                    "part_number": part["n"],
+                    "part_name": part["head"],
+                    "subpart": subpart["n"],
+                    "subpart_name": subpart["head"],
                     "section_number": section_num,
                     "section_heading": heading,
                     "agency": agency,
-                    "authority": sec_auth or part_auth,
-                    "source_citation": part_source,
+                    "authority": sec_auth or line_for("auth", section_num),
+                    "source_citation": line_for("source", section_num),
                     "amendment_citations": amendments,
                     "full_text": full_text,
                 })
@@ -459,10 +600,19 @@ def parse_title(xml_path, title_num):
                 # Free memory
                 elem.clear()
 
-            if current_path:
-                current_path.pop()
+            if div_type:
+                closed(open_divs.pop())
 
     log.info(f"  Done: {len(sections)} sections from Title {title_num}")
+
+    # A chapter nobody has reviewed: its sections' agency would be a guess, so this title keeps its last parsed JSON (as when the ID map refuses,
+    # below) and main() exits 3. The title's IDs aren't touched either.
+    if unreviewed:
+        for number, head in unreviewed.items():
+            log.error(f"  Title {title_num}, chapter or subtitle {number or '(none)'}: its heading isn't the one reviewed in CHAPTERS. It now reads: {head or '(no heading)'}")
+        log.error(f"  Title {title_num} HELD: its last parsed JSON is kept unchanged. Correct CHAPTERS, then run 10_ecfr.py --parse-only --titles {title_num}")
+        CHAPTERS_HELD.append(title_num)
+        return sections
 
     # NODE collisions: eCFR reuses DIV8 NODE values (14 known instances --
     # 13 [Reserved]-range shadows plus 29 CFR 2520.104b-1, which the collision
@@ -506,6 +656,7 @@ def parse_title(xml_path, title_num):
 
 
 ID_MAP_HELD = []   # titles whose JSON was kept because the ID map refused or failed (main exits 3)
+CHAPTERS_HELD = []   # titles whose JSON was kept because a chapter's heading isn't the one reviewed (main exits 3)
 
 
 def main():
@@ -558,6 +709,9 @@ def main():
     log.info(f"{'=' * 60}")
     if ID_MAP_HELD:
         log.error(f"CFR IDs: the ID map held {len(ID_MAP_HELD)} title(s), last week's parse kept: {ID_MAP_HELD}")
+    if CHAPTERS_HELD:
+        log.error(f"CFR chapters: {len(CHAPTERS_HELD)} title(s) held for a chapter heading not reviewed, last week's parse kept: {CHAPTERS_HELD}")
+    if ID_MAP_HELD or CHAPTERS_HELD:
         sys.exit(3)
 
 

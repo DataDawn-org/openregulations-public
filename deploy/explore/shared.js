@@ -4,67 +4,90 @@
 
 // --- HTML / SQL escaping ---
 
+// esc(): text for HTML. The DOM escapes & < > (and a no-break space as &nbsp;); both quotes are escaped here too,
+// so esc() is also safe inside a quoted attribute, single or double (relay datadawn green #11 item 1, 2026-12-21).
+// The browser decodes &quot; and &#39; back, so readers see the same text. It is NOT a URL check: an attribute that
+// takes a whole address from data also needs safeUrl() below (javascript: has no quote in it).
 function esc(str) {
     if (str == null) return '';
     const d = document.createElement('div');
     d.textContent = String(str);
-    return d.innerHTML;
+    return d.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 
-// ── COMMENT TEXT RENDERING — escape everything, THEN allowlist (2026-09-19) ─────────────
-// The API channel stores regulations.gov's PUBLISHED HTML verbatim (confirmed 2026-09-19
-// against GET /v4/comments/{id}), so comment_text carries <br/> and HTML entities. esc()
-// escaped them and the browser un-escaped them straight back to VISIBLE CHARACTERS:
-// readers saw a literal "<br/>" on 172,170 of 292,658 served texts (58.8%) and literal
-// entities on 130,778 (44.7%), while `white-space: pre-wrap` did nothing at all because the
-// column holds ZERO newlines. Record: queue_inbox/2026-09-19_served_comment_text_displays
-// _literal_html_markup.md.
+// ── COMMENT TEXT — make it plain, cut it, THEN escape everything (decision 367, decisions_log §269 A2; 2026-12-23) ──────
+// The stored text stays as regulations.gov published it; only what these pages show is plain. Its API text carries line
+// breaks (<br/>), an empty 30px indent span and character codes (&rsquo;), and no other tag (all 306,508 texts, 12-23).
+// plainComment() turns exactly those into characters, in ONE pass, so what a commenter typed ("&lt;br/&gt;") stays text.
+// Everything else is left alone: "<5%", "<pat@example.org>", "&region=". A code counts only if it is complete and real.
+// escComment(text, max) cuts the PLAIN text, never the stored text, so no excerpt ends inside a code.
 //
-// THE ORDER IS THE WHOLE FIX. esc() EVERYTHING FIRST, exactly as before, and only then
-// convert a CLOSED ALLOWLIST of already-escaped markers. Nothing is un-escaped except the
-// forms named below, so anything not on the list — including a <script> a commenter submits
-// tomorrow — stays inert text. NEVER drop esc(); NEVER assign third-party comment text to
-// innerHTML unescaped. This is public submitted content.
+// esc() COMES LAST AND NOTHING IS UN-ESCAPED AFTER IT. That is the whole safety: this is public submitted content, and a
+// decoded "<script>" must reach the page as text. Never put plainComment()'s result into innerHTML without esc().
+// The same block is in openregs/deploy/explore/shared.js and datadawn-website/regs-shared.js: change one, change both.
+// Test: hub_smoke_harness/comment-escape-test.js (GATING; a real browser).
 //
-// ALLOWLIST SIZED FROM THE CORPUS, 2026-09-19. The only tag forms that exist in all 292,658
-// served texts are <br/> (172,170 rows) and the EMPTY padding-left span (18,558). <br>,
-// <br />, <p>, <div, <a, <strong and <script are all ZERO. <br> is included anyway: it costs
-// nothing and guards future data.
-//
-// THE SPAN BECOMES A TAB. It is an empty 30px indent spacer, and a tab is what the bulk
-// channel's own decoder produced for it — so both channels render identically under
-// pre-wrap, and the author's indent survives.
-//
-// ⚠ TWO ESCAPERS, TWO ESCAPED FORMS — this is why the quote class below is a group and not
-// a literal. explore/shared.js's esc() is DOM-based (textContent -> innerHTML) and escapes
-// only & < >, so the span's single quotes SURVIVE as '. datadawn-website/regs-shared.js's
-// esc() is regex-based and turns ' into &#39;. One pattern has to match both, or the fix
-// silently works on one surface and not the other.
-var _COMMENT_ENT_OK = /&amp;(rsquo|lsquo|ldquo|rdquo|quot|apos|ndash|mdash|nbsp|amp|#39);/g;
-var _COMMENT_SPAN = /&lt;span style=(?:&#39;|&apos;|&quot;|'|")padding-left:\s*30px(?:&#39;|&apos;|&quot;|'|")&gt;&lt;\/span&gt;/gi;
-var _COMMENT_BR = /&lt;br\s*\/?&gt;/gi;
+// A short fixed list of page tags that commenters' own software left in the bulk-export text is hidden; the words inside
+// stay. Only a clean tag counts (nothing, or name=value pairs, after its name), so "<p. 170>" stays. Not on the list, on
+// purpose: <b> and <i> ("I hope you chose <b>."), <a> and <img> (their address is content), <script> and <style>.
+var _COMMENT_CODE = /<!doctype\s[^<>]*>|<\/?br\s*\/?>|<span\s+style=(?:'|")padding-left:\s*30px(?:'|")\s*>\s*<\/span>|<\/?(?:html|head|title|body|p|div|h[1-4]|span|font|pre)(?:\s+[\w:-]+\s*=\s*(?:"[^"<>]*"|'[^'<>]*'|[^\s"'<>]+))*\s*\/?>|&(?:#\d+|#x[0-9a-f]+|[a-z][a-z0-9]*);/gi;
 
-function escComment(str) {
-    return esc(str)
-        .replace(_COMMENT_SPAN, '\t')
-        .replace(_COMMENT_BR, '\n')
-        .replace(_COMMENT_ENT_OK, '&$1;');
+function plainComment(str) {
+    var box = document.createElement('textarea');   // decodes one code at a time; a textarea never makes elements
+    var gap = false;
+    var out = String(str == null ? '' : str).replace(_COMMENT_CODE, function (m) {
+        if (m[0] === '<') {
+            if (/^<\/?br/i.test(m)) return '\n';
+            if (/<\/span>$/i.test(m) && m[1] !== '/') return '\t';       // the indent regulations.gov writes
+            if (/^<\/?(?:span|font|pre)/i.test(m)) return '';
+            gap = true; return '\n\n';                                  // a page or paragraph tag: one blank line
+        }
+        box.innerHTML = m;
+        var v = box.textContent;
+        return v !== ';' && v.slice(-1) === ';' ? m : v;   // "&notit;" would half-decode to "¬it;": left as typed
+    });
+    return gap ? out.replace(/\n\s*\n\s*/g, '\n\n').trim() : out;     // only where such a tag was hidden
+}
+
+function escComment(str, max) {
+    var s = plainComment(str);
+    return esc(max ? truncate(s, max) : s);
 }
 
 function sqlEsc(s) { return s ? s.replace(/'/g, "''") : ''; }
 
 // Escape a value for embedding inside a single-quoted JS string inside a
 // double-quoted HTML attribute, e.g.: `<div onclick="openClient('${jsAttr(name)}')">`.
-// Handles both the JS-string escape (\ and ') and the HTML-attribute escape (&, ", <, >).
+// Handles both the JS-string escape (\ ', and line breaks: a raw \n or \r ends the string and
+// the click fails with a SyntaxError; U+2028 and U+2029 are escaped too, for older engines;
+// relay datadawn green #11 item 2) and the HTML-attribute escape (&, ", <, >).
 function jsAttr(s) {
     return String(s == null ? '' : s)
         .replace(/\\/g, '\\\\')
         .replace(/'/g, "\\'")
+        .replace(/\n/g, '\\n')
+        .replace(/\r/g, '\\r')
+        .replace(/\u2028/g, '\\u2028')
+        .replace(/\u2029/g, '\\u2029')
         .replace(/&/g, '&amp;')
         .replace(/"/g, '&quot;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;');
+}
+
+// safeUrl(u): an address that came from data, for an href or src. Kept, unchanged, only when the browser reads it
+// as an http: or https: address; a path on this site counts, since it resolves to this page's https:. Anything else
+// (javascript:, data:, vbscript:, mailto:, an address the parser rejects) gives '', an empty link. The check runs
+// the browser's own URL parser, the one the link itself will use, so a disguised scheme (leading spaces or control
+// characters, a tab or line break inside, mixed case) is read exactly as the link would read it. The result is not
+// escaped: write href="${esc(safeUrl(u))}" (relay datadawn green #12 item 1, 2026-12-21).
+function safeUrl(u) {
+    if (u == null || u === '') return '';
+    const s = String(u);
+    let p;
+    try { p = new URL(s, document.baseURI).protocol; } catch (e) { return ''; }
+    return (p === 'https:' || p === 'http:') ? s : '';
 }
 
 // --- Rate-limit retry toast ---
@@ -97,6 +120,17 @@ function hideRetryToast() {
 
 // --- Datasette query helper ---
 
+// What a reader is told when a query fails. Datasette's own error is HTML with the whole SQL in it, so it goes to the
+// console and never into an Error's message, which pages print. tooSlow = stopped by the time limit.
+const LOAD_FAILED = "This couldn't load. Reload the page to try again.";
+const TOO_BROAD = 'This search was too broad to finish in time — add another word to narrow it.';
+function queryError(detail) {
+    const e = new Error(LOAD_FAILED);
+    e.tooSlow = /took too long/i.test(String(detail || ''));
+    console.warn('query failed:', detail);
+    return e;
+}
+
 async function query(sql, retries = 2) {
     const url = `${API}.json?sql=${encodeURIComponent(sql)}&_shape=objects`;
     const controller = new AbortController();
@@ -117,7 +151,7 @@ async function query(sql, retries = 2) {
         }
         if (!resp.ok) {
             const err = await resp.json().catch(() => ({}));
-            throw new Error(err.error || `HTTP ${resp.status}`);
+            throw queryError(err.error || `HTTP ${resp.status}`);
         }
         const data = await resp.json();
         return data.rows || [];
@@ -132,7 +166,7 @@ async function query(sql, retries = 2) {
             console.log('Query aborted after 15 s, retrying...');
             return query(sql, retries - 1);
         }
-        throw e;
+        throw e.tooSlow === undefined ? queryError(e.message) : e;
     }
 }
 
@@ -143,7 +177,7 @@ async function query(sql, retries = 2) {
 // DB (or a DB rollback landing after it) degrades to API-only coverage instead of erroring.
 // Mirror in datadawn-website/regs-shared.js (change one, change both).
 const TEXT_SOURCE_API = 'regulations.gov API';
-const TEXT_SOURCE_BULK = 'regulations.gov bulk export (markup removed)';
+const TEXT_SOURCE_BULK = 'regulations.gov bulk export (most HTML formatting hidden)';
 let _bulkTextProbe = null;
 function bulkTextAvailable() {
     if (!_bulkTextProbe) {
@@ -152,6 +186,14 @@ function bulkTextAvailable() {
         ).then(n => n === 2).catch(() => false);
     }
     return _bulkTextProbe;
+}
+// bulkTextAvailable() answers "no" when its check FAILS, and remembers it. A view that would then leave bulk text out
+// without a word asks here instead: a "no" is asked again, and a second failure throws.
+async function bulkTextOrThrow() {
+    if (await bulkTextAvailable()) return true;
+    const n = await queryCount(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('comment_bodies','comment_texts')`);
+    if (n === null) throw queryError('could not check for the bulk text tables');
+    return n === 2;
 }
 // ── §128/§144 suppression marker (item 1, 2026-09-22) ────────────────────────────────────
 // comments.suppression_reason says WHY a served comment carries no text. Probed once per page

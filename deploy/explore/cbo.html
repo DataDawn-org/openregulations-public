@@ -695,7 +695,7 @@
         function renderCard(r) {
             const billDisplay = fmtBill(r.bill_id);
             return `
-                <div class="result-card" onclick="openEstimate('${esc(r.bill_id)}', '${sqlEsc(esc(r.title))}')">
+                <div class="result-card" onclick="openEstimate('${jsAttr(r.bill_id)}', '${jsAttr(r.title)}')">
                     <div class="card-header">
                         <div>
                             <span class="bill-badge">${esc(billDisplay || r.bill_id)}</span>
@@ -877,7 +877,7 @@
                                     <div style="font-size:0.85rem;color:var(--text-secondary);font-weight:300">${esc(est.title)}</div>
                                     <div style="font-family:'IBM Plex Mono',monospace;font-size:0.7rem;color:var(--text-muted);margin-top:0.25rem">${esc(est.pub_date)}</div>
                                 </div>
-                                ${estUrl ? '<a href="' + esc(estUrl) + '" target="_blank" rel="noopener" class="doc-link" style="flex-shrink:0;font-size:0.75rem">View at CBO &rarr;</a>' : ''}
+                                ${estUrl ? '<a href="' + esc(safeUrl(estUrl)) + '" target="_blank" rel="noopener" class="doc-link" style="flex-shrink:0;font-size:0.75rem">View at CBO &rarr;</a>' : ''}
                             </div>`;
                     }
                 }
@@ -886,7 +886,7 @@
                 html += '<div class="section-title">Links</div>';
                 html += '<div style="display:flex;flex-wrap:wrap;gap:1rem;margin-top:0.5rem">';
                 if (bestUrl) {
-                    html += `<a href="${esc(bestUrl)}" target="_blank" rel="noopener" class="doc-link">View at CBO &rarr;</a>`;
+                    html += `<a href="${esc(safeUrl(bestUrl))}" target="_blank" rel="noopener" class="doc-link">View at CBO &rarr;</a>`;
                 }
                 if (legRow) {
                     html += `<a href="/explore/legislation.html?q=${encodeURIComponent(billId)}" class="doc-link">View in Legislation Explorer &rarr;</a>`;

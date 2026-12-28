@@ -22,11 +22,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import requests
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from lib.aura_client import BASE_DIR, RAW_DIR, STATE_DIR
+from lib.aura_client import BASE_DIR, RAW_DIR, STATE_DIR, SourceStop, guarded_session
 
 logging.basicConfig(
     level=logging.INFO,
@@ -38,6 +36,10 @@ PDFS_DIR = BASE_DIR / "pdfs"
 MAX_WORKERS = 4
 RATE_LIMIT = 0.5  # seconds between requests per worker
 MAX_RETRIES_PER_PDF = 3
+# The declared agent: decisions_log §419 A1's string (the owner's 166), on every outside fetch (owner queue 1721, by
+# purple's note under its relay #26/#27; relay datadawn green #28). A source that refuses it stops the fetch and goes
+# to the agency through the owner, never back to an old or browser string (§419's term; §1050).
+USER_AGENT = "Mozilla/5.0 (compatible; DataDawn/1.0; +https://datadawn.org)"
 
 # Categories that have downloadable PDFs
 PDF_CATEGORIES = ["inspections", "enforcement"]
@@ -56,10 +58,10 @@ URL_FIELDS = [
 
 
 def build_session() -> requests.Session:
-    session = requests.Session()
-    retry = Retry(total=3, backoff_factor=1, status_forcelist=[429, 500, 502, 503, 504])
-    session.mount("https://", HTTPAdapter(max_retries=retry))
-    session.headers["User-Agent"] = "openregs-aphis-extractor/1.0 (public interest research)"
+    """The shared session (lib/aura_client.py): the declared agent (§419 A1), the refusal stop and the 5xx bound
+    (relay datadawn green #24 item 2). It no longer retries a 429: a 429 is a refusal and ends the step (exit 77)."""
+    session = guarded_session()
+    assert session.headers["User-Agent"] == USER_AGENT
     return session
 
 
@@ -199,6 +201,12 @@ def process_category(category: str, max_workers: int = MAX_WORKERS):
                 else:
                     failed += 1
                     failed_urls.append(url)
+            except SourceStop:
+                # A refusal (the stop) or the 5xx run bound in any thread: nothing queued starts; a thread mid-download
+                # finds the stop before its next request. The step ends with the stop's exit code (77 or 75).
+                executor.shutdown(wait=True, cancel_futures=True)
+                logger.critical(f"PDF downloads STOPPED in {category}: {success} downloaded, {failed} failed so far")
+                raise
             except Exception as e:
                 failed += 1
                 failed_urls.append(url)

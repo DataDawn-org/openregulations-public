@@ -112,7 +112,7 @@
         .empty-state { text-align: center; padding: 4rem 2rem; }
         .empty-state .empty-icon { font-size: 3rem; margin-bottom: 1rem; opacity: 0.3; }
         .empty-state p { color: var(--text-muted); font-size: 0.95rem; font-weight: 300; }
-        .empty-state .hint { font-family: 'IBM Plex Mono', monospace; font-size: 0.75rem; color: var(--text-muted); margin-top: 1rem; opacity: 0.6; }
+        .empty-state .hint { font-family: 'IBM Plex Mono', monospace; font-size: 0.75rem; color: var(--text-muted); margin-top: 1rem; }
 
         .source-note { max-width: 900px; margin: 0 auto; padding: 2rem 3rem 3rem; font-family: 'IBM Plex Mono', monospace; font-size: 0.7rem; color: var(--text-muted); line-height: 1.7; border-top: 1px solid var(--border); }
         .source-note a { color: var(--dawn-amber); text-decoration: none; }
@@ -193,8 +193,8 @@
     </div>
 
     <div class="source-note">
-        Source: <a href="https://www.fec.gov/data/browse-data/?tab=bulk-data">FEC Bulk Data</a> — election cycles 2010-2026.
-        Employer aggregations are pre-computed from individual contribution filings; the Committee Transactions tab shows committee-to-candidate and committee-to-committee transaction records (no contributor names). Employer names are as-reported by contributors (not standardized).
+        Source: <a href="https://www.fec.gov/data/browse-data/?tab=bulk-data">FEC Bulk Data</a> — election cycles from the 2010 cycle on.
+        Employer aggregations are pre-computed from individual contribution filings; the Committee Transactions tab shows committee-to-candidate and committee-to-committee transaction records (no contributor names). Each line says what kind of payment it is, following the FEC's codes: a gift to the candidate's campaign, money the committee spent itself to support or oppose the candidate, or another kind. A minus means money returned or an amount corrected. ActBlue and WinRed are payment services: people choose a campaign and give through them. Employer names are as-reported by contributors (not standardized).
         <br><br>
         <a href="/explore/index.html">&larr; Back to OpenRegs</a> &middot; <a href="https://datadawn.org">DataDawn</a>
     </div>
@@ -303,7 +303,7 @@
                 countSql = `SELECT COUNT(*) as cnt FROM fec_employer_to_party WHERE ${ftsFilter}`;
                 break;
             case 'individual':
-                sql = `SELECT cmte_name, cand_name, transaction_dt, transaction_amt, state, cycle FROM fec_contributions WHERE cmte_name LIKE '%${qSafe}%' OR cand_name LIKE '%${qSafe}%' ORDER BY transaction_amt DESC LIMIT ${PAGE_SIZE} OFFSET ${currentOffset}`;
+                sql = `SELECT cmte_name, cand_name, transaction_tp, transaction_dt, transaction_amt, state, cycle FROM fec_contributions WHERE cmte_name LIKE '%${qSafe}%' OR cand_name LIKE '%${qSafe}%' ORDER BY transaction_amt DESC LIMIT ${PAGE_SIZE} OFFSET ${currentOffset}`;
                 countSql = `SELECT COUNT(*) as cnt FROM fec_contributions WHERE cmte_name LIKE '%${qSafe}%' OR cand_name LIKE '%${qSafe}%'`;
                 break;
         }
@@ -313,7 +313,7 @@
 
         try {
             const [resp, countResp] = await Promise.all([fetch(dataUrl), fetch(countUrl).catch(() => null)]);
-            if (!resp.ok) { const errData = await resp.json().catch(() => ({})); throw new Error(errData.error || `HTTP ${resp.status}`); }
+            if (!resp.ok) { const errData = await resp.json().catch(() => ({})); throw queryError(errData.error || `HTTP ${resp.status}`); }
             const data = await resp.json();
             let totalCount = null;
             if (countResp && countResp.ok) { const cd = await countResp.json(); totalCount = cd.rows && cd.rows[0] ? cd.rows[0].cnt : null; }
@@ -342,7 +342,7 @@
             prevBtn.disabled = currentOffset === 0;
             nextBtn.disabled = !hasMore;
         } catch (err) {
-            resultsDiv.innerHTML = `<div class="empty-state"><div class="empty-icon">!</div><p>Error fetching data</p><div class="hint">${esc(err.message)}</div></div>`;
+            resultsDiv.innerHTML = `<div class="empty-state"><div class="empty-icon">!</div><p>Error fetching data</p><div class="hint">These results could not load right now — try again in a moment.</div></div>`;
         }
     }
 
@@ -365,7 +365,7 @@
         const pc = partyClass(r.party);
         const memberLink = r.bioguide_id ? `/explore/member.html?id=${r.bioguide_id}` : null;
         const nameHtml = memberLink
-            ? `<a href="${memberLink}" style="color:inherit;text-decoration:none;" target="_blank">${esc(r.cand_name)}</a>`
+            ? `<a href="${esc(memberLink)}" style="color:inherit;text-decoration:none;" target="_blank">${esc(r.cand_name)}</a>`
             : esc(r.cand_name);
         return `<div class="result-card">
             <div class="card-header">
@@ -402,7 +402,17 @@
         </div>`;
     }
 
+    // What a committee's payment is, by the FEC's transaction type. Only the gifts reach the candidate's campaign.
+    const PAYMENT_KINDS = {
+        '24K': 'Gift to', '24Z': 'Gift in kind to', '24P': 'Gift to',
+        '24E': 'Spent to support', '24A': 'Spent to oppose',
+        '24C': 'Coordinated party spending for',
+        '24F': 'Internal messages to support', '24N': 'Internal messages to oppose',
+        '24R': 'Recount payment for',
+    };
+
     function renderIndividual(r) {
+        const kind = PAYMENT_KINDS[r.transaction_tp] || `Payment of FEC type ${r.transaction_tp || 'not given'}, linked to`;
         let dateStr = '--';
         if (r.transaction_dt && r.transaction_dt.length === 8) {
             dateStr = r.transaction_dt.slice(0, 2) + '/' + r.transaction_dt.slice(2, 4) + '/' + r.transaction_dt.slice(4);
@@ -413,7 +423,7 @@
             <div class="card-header">
                 <div>
                     <div class="card-title">${esc(truncate(r.cmte_name, 70))}</div>
-                    ${r.cand_name ? `<div style="font-size:0.85rem; color:var(--text-secondary); margin-top:0.2rem;">&rarr; ${esc(r.cand_name)}</div>` : ''}
+                    <div style="font-size:0.85rem; color:var(--text-secondary); margin-top:0.2rem;">${esc(kind)} ${esc(r.cand_name || 'a candidate not named in our data')}</div>
                 </div>
                 <div class="money-badge">${formatMoney(r.transaction_amt)}</div>
             </div>

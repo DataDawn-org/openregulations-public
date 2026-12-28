@@ -20,8 +20,11 @@ LOADER, MAPMOD = sys.argv[1:3]
 def sec(n, node, head):
     return f'<DIV8 N="§ {n}" NODE="{node}" TYPE="SECTION"><HEAD>§ {n} {head}</HEAD><P>Text of {n}.</P></DIV8>'
 
-def xml(secs):
-    return ('<?xml version="1.0" encoding="UTF-8"?><ECFR><DIV1 N="9" TYPE="TITLE"><DIV3 N="I" TYPE="CHAPTER">'
+HEADS = {9: "CHAPTER I—ANIMAL AND PLANT HEALTH INSPECTION SERVICE, DEPARTMENT OF AGRICULTURE",
+         10: "CHAPTER I—NUCLEAR REGULATORY COMMISSION"}   # as reviewed in the loader's CHAPTERS: another heading holds the title
+
+def xml(secs, title=9):
+    return ('<?xml version="1.0" encoding="UTF-8"?><ECFR><DIV1 N="9" TYPE="TITLE"><DIV3 N="I" TYPE="CHAPTER"><HEAD>' + HEADS[title] + '</HEAD>'
             '<DIV5 N="1" TYPE="PART"><HEAD>PART 1—TEST</HEAD>' + "".join(secs) + "</DIV5></DIV3></DIV1></ECFR>")
 
 class Grab(logging.Handler):
@@ -115,7 +118,7 @@ with tempfile.TemporaryDirectory() as td:
     for tn in (9, 10):
         last[tn] = json.dumps([{"section_id": f"{tn}:kept", "kept": "last week's parse"}]).encode()
         (t / "ecfr" / f"title{tn}_parsed.json").write_bytes(last[tn])
-        (t / "ecfr" / f"title{tn}.xml").write_text(xml([sec("1.1", f"t{tn}-1", "Test.")]).replace('DIV1 N="9"', f'DIV1 N="{tn}"'), encoding="utf-8")
+        (t / "ecfr" / f"title{tn}.xml").write_text(xml([sec("1.1", f"t{tn}-1", "Test.")], tn).replace('DIV1 N="9"', f'DIV1 N="{tn}"'), encoding="utf-8")
     rc = run_main(mod, ("9", "10"))
     same = all((t / "ecfr" / f"title{tn}_parsed.json").read_bytes() == last[tn] for tn in (9, 10))
     parsed10 = any("from Title 10" in l for l in g.lines)

@@ -2,7 +2,8 @@
 """
 site_audit.py -- Weekly synthetic monitoring for DataDawn.
 
-Runs ~290 checks against the live user-facing surfaces (regs.datadawn.org,
+Runs ~290 checks, from our own computer, which the check page, the busy page and the per-minute limits always let past
+(so it checks the pages' content, not whether a visitor gets them), against the live public sites (regs.datadawn.org,
 data.datadawn.org, forms.datadawn.org, datadawn.org) and the databases
 behind them. Designed to catch:
 
@@ -17,7 +18,7 @@ behind them. Designed to catch:
   - Static files still served (llms.txt, robots.txt, openapi.json)
 
 Severity:
-  CRITICAL -- turns the hc.io check red (user-visible breakage)
+  CRITICAL -- turns the hc.io check red (a page or its data is broken)
   WARNING  -- logged + in ping body, does NOT turn the check red
   INFO     -- just a passing note
 

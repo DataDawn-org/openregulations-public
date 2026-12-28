@@ -564,7 +564,7 @@
         .empty-state { text-align: center; padding: 4rem 2rem; }
         .empty-state .empty-icon { font-size: 3rem; margin-bottom: 1rem; opacity: 0.3; }
         .empty-state p { color: var(--text-muted); font-size: 0.95rem; font-weight: 300; }
-        .empty-state .hint { font-family: 'IBM Plex Mono', monospace; font-size: 0.75rem; color: var(--text-muted); margin-top: 1rem; opacity: 0.6; }
+        .empty-state .hint { font-family: 'IBM Plex Mono', monospace; font-size: 0.75rem; color: var(--text-muted); margin-top: 1rem; }
 
         .pagination {
             display: flex;
@@ -853,7 +853,7 @@
                         <em>Honest Leadership and Open Government Act of 2007</em> (P.L. 110-81, Section 203).
                         Federal law requires lobbyists to report prior government service on LD-2 filings with the
                         Secretary of the Senate. DataDawn does not determine these relationships &mdash; we display
-                        the legally mandated disclosures exactly as filed.
+                        the covered positions as they were reported.
                     </div>` : '';
                 resultsDiv.innerHTML = legalNote + display.map(r => renderCard(r)).join('');
 
@@ -866,7 +866,7 @@
                     <div class="empty-state">
                         <div class="empty-icon">&#9888;</div>
                         <p>Error fetching data</p>
-                        <div class="hint">${esc(err.message)}</div>
+                        <div class="hint">${esc(err.tooSlow && currentQuery ? TOO_BROAD : err.message)}</div>
                     </div>`;
             }
         }
@@ -1040,7 +1040,7 @@
                     <div class="card-meta">
                         <span class="meta-item"><span>${formatNumber(r.filing_count)}</span> filings</span>
                         <span class="meta-item"><span>${formatNumber(r.client_count)}</span> clients</span>
-                        <span class="meta-item">${formatMoney(r.total_income)} reported</span>
+                        <span class="meta-item">${formatMoney(r.total_income)} in reported fees</span>
                     </div>
                 </div>`;
         }
@@ -1128,7 +1128,7 @@
                 detailHeader.innerHTML = `
                     <div class="card-title" style="font-size:1.3rem;margin-bottom:0.5rem;">${esc(s.client_name || clientName)}</div>
                     <div class="card-meta">
-                        <span class="money-badge">${formatMoney(s.total_income)} total reported</span>
+                        <span class="money-badge">${formatMoney(s.total_income)} in reported fees</span>
                         <span class="meta-item">${s.year_from}\u2013${s.year_to}</span>
                     </div>
                 `;
@@ -1137,7 +1137,7 @@
 
                 // Stats
                 html += '<div class="stat-grid">';
-                html += `<div class="stat-box"><div class="num">${formatMoney(s.total_income)}</div><div class="label">Total Income</div></div>`;
+                html += `<div class="stat-box"><div class="num">${formatMoney(s.total_income)}</div><div class="label">Reported Fees</div></div>`;
                 html += `<div class="stat-box"><div class="num">${formatNumber(s.filing_count)}</div><div class="label">Filings</div></div>`;
                 html += `<div class="stat-box"><div class="num">${formatNumber(s.firm_count)}</div><div class="label">Firms</div></div>`;
                 html += `<div class="stat-box"><div class="num">${formatNumber(s.issue_count)}</div><div class="label">Issue Areas</div></div>`;
@@ -1163,7 +1163,7 @@
                     const actBatch = activities.slice(0, 50);
                     html += `<div class="section-title">Recent Activity (${s.filing_count} total filings)</div>`;
                     html += '<div id="actList">' + actBatch.map(renderActivityCard).join('') + '</div>';
-                    if (actHasMore) html += `<button class="load-more-btn" onclick="loadMoreActivities('${cSafe}', 50)">Load more activity</button>`;
+                    if (actHasMore) html += `<button class="load-more-btn" onclick="loadMoreActivities('${jsAttr(cSafe)}', 50)">Load more activity</button>`;
                 }
 
                 // Federal spending
@@ -1200,7 +1200,7 @@
         }
 
         function renderActivityCard(a) {
-            const filingUrl = a.filing_uuid ? 'https://lda.gov/filings/public/filing/' + encodeURIComponent(a.filing_uuid) + '/' : '';
+            const filingUrl = a.filing_uuid ? 'https://lda.gov/filings/public/filing/' + encodeURIComponent(a.filing_uuid) + '/print/' : '';
             return `<div class="activity-card">
                 <div class="act-header">
                     <div class="act-firm">${esc(a.registrant_name)}</div>
@@ -1227,7 +1227,7 @@
             document.getElementById('actList').insertAdjacentHTML('beforeend', batch.map(renderActivityCard).join(''));
             const oldBtn = detailContent.querySelector('.load-more-btn');
             if (oldBtn) oldBtn.remove();
-            if (hasMore) detailContent.insertAdjacentHTML('beforeend', `<button class="load-more-btn" onclick="loadMoreActivities('${clientName}', ${offset + 50})">Load more activity</button>`);
+            if (hasMore) detailContent.insertAdjacentHTML('beforeend', `<button class="load-more-btn" onclick="loadMoreActivities('${jsAttr(clientName)}', ${offset + 50})">Load more activity</button>`);
         };
 
         // Firm detail
@@ -1293,7 +1293,7 @@
                 detailHeader.innerHTML = `
                     <div class="card-title" style="font-size:1.3rem;margin-bottom:0.5rem;">${esc(s.registrant_name || firmName)}</div>
                     <div class="card-meta">
-                        <span class="money-badge">${formatMoney(s.total_income)} total reported</span>
+                        <span class="money-badge">${formatMoney(s.total_income)} in reported fees</span>
                         <span class="meta-item">${s.year_from}\u2013${s.year_to}</span>
                     </div>
                 `;
@@ -1302,7 +1302,7 @@
 
                 // Stats
                 html += '<div class="stat-grid">';
-                html += `<div class="stat-box"><div class="num">${formatMoney(s.total_income)}</div><div class="label">Total Income</div></div>`;
+                html += `<div class="stat-box"><div class="num">${formatMoney(s.total_income)}</div><div class="label">Reported Fees</div></div>`;
                 html += `<div class="stat-box"><div class="num">${formatNumber(s.filing_count)}</div><div class="label">Filings</div></div>`;
                 html += `<div class="stat-box"><div class="num">${formatNumber(s.client_count)}</div><div class="label">Clients</div></div>`;
                 html += `<div class="stat-box"><div class="num">${formatNumber(s.issue_count)}</div><div class="label">Issue Areas</div></div>`;
@@ -1438,7 +1438,7 @@
                     <div class="card-title" style="font-size:1.3rem;margin-bottom:0.3rem;">${esc(issueDesc)}</div>
                     <span class="issue-badge" style="font-size:0.85rem;">${esc(issueCode)}</span>
                     <div class="card-meta" style="margin-top:0.5rem;">
-                        <span class="money-badge">${formatMoney(s.total_income)} total reported</span>
+                        <span class="money-badge">${formatMoney(s.total_income)} in reported fees</span>
                         <span class="meta-item">${s.year_from}\u2013${s.year_to}</span>
                     </div>
                 `;
@@ -1447,7 +1447,7 @@
 
                 // Stats
                 html += '<div class="stat-grid">';
-                html += `<div class="stat-box"><div class="num">${formatMoney(s.total_income)}</div><div class="label">Total Reported</div></div>`;
+                html += `<div class="stat-box"><div class="num">${formatMoney(s.total_income)}</div><div class="label">Reported Fees</div></div>`;
                 html += `<div class="stat-box"><div class="num">${formatNumber(s.filing_count)}</div><div class="label">Filings</div></div>`;
                 html += `<div class="stat-box"><div class="num">${formatNumber(s.client_count)}</div><div class="label">Clients</div></div>`;
                 html += `<div class="stat-box"><div class="num">${formatNumber(s.firm_count)}</div><div class="label">Firms</div></div>`;
@@ -1455,7 +1455,7 @@
 
                 // Year-over-year trend
                 if (yearBreakdown.length > 1) {
-                    html += '<div class="section-title">Spending by Year</div>';
+                    html += '<div class="section-title">Reported Fees by Year</div>';
                     html += '<div class="year-chart">';
                     const maxIncome = Math.max(...yearBreakdown.map(y => y.total_income || 0), 1);
                     yearBreakdown.forEach(y => {
@@ -1508,7 +1508,7 @@
                 if (recentFilings.length > 0) {
                     html += `<div class="section-title">Recent Filings (${recentFilings.length})</div>`;
                     recentFilings.forEach(f => {
-                        const filingUrl = f.filing_uuid ? 'https://lda.gov/filings/public/filing/' + encodeURIComponent(f.filing_uuid) + '/' : '';
+                        const filingUrl = f.filing_uuid ? 'https://lda.gov/filings/public/filing/' + encodeURIComponent(f.filing_uuid) + '/print/' : '';
                         html += `<div class="activity-card">
                             <div class="act-header">
                                 <div class="act-firm">${esc(f.registrant_name)}</div>

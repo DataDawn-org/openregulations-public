@@ -749,6 +749,18 @@
             VET:'Veterans',WAS:'Waste',WEL:'Welfare'
         };
 
+        // How many agencies an organization wrote to: a whole number, or null when the table gives none. Nothing else on this page
+        // reads the column; the database build checks that.
+        function agencyNumber(r) {
+            return Number.isInteger(r.agencies_commented) && r.agencies_commented > 0 ? r.agencies_commented : null;
+        }
+
+        // A card that joins several spellings knows the largest of their numbers, not how many agencies they make together.
+        function agencyText(r) {
+            const n = agencyNumber(r);
+            return n === null ? '' : (r.agencies_at_least ? 'at least ' : '') + n.toLocaleString();
+        }
+
         function mergeRows(rows) {
             const map = new Map();
             for (const r of rows) {
@@ -758,7 +770,8 @@
                     m.comments_filed += (r.comments_filed || 0);
                     m.lobby_filings += (r.lobby_filings || 0);
                     m.total_lobby_income += (r.total_lobby_income || 0);
-                    m.agencies_commented = Math.max(m.agencies_commented || 0, r.agencies_commented || 0);
+                    m.agencies_commented = Math.max(agencyNumber(m) || 0, agencyNumber(r) || 0);
+                    m.agencies_at_least = true;
                     // Merge lobby_issues (comma-separated, deduplicate)
                     const existingIssues = new Set((m.lobby_issues || '').split(',').map(s => s.trim()).filter(Boolean));
                     (r.lobby_issues || '').split(',').map(s => s.trim()).filter(Boolean).forEach(i => existingIssues.add(i));
@@ -770,6 +783,25 @@
             return [...map.values()];
         }
 
+        const COLUMNS = 'organization, comments_filed, lobby_filings, total_lobby_income, agencies_commented, lobby_issues';
+        // The card a row belongs to: normalizeName (shared.js), written for the query
+        const CARD = `UPPER(TRIM(REPLACE(REPLACE(${[...'.,;:!?'].reduce((name, mark) => `REPLACE(${name}, '${mark}', '')`, 'organization')}, '  ', ' '), '  ', ' ')))`;
+        const SORTS = { comments: 'comments_filed', filings: 'lobby_filings', income: 'total_lobby_income' };
+
+        // Reads every row that matches and joins the spellings. The query sorts, by what a whole card adds up to; the spelling with
+        // the most comments comes first and names the card. The server returns at most 1,000 rows and there are more, so they come
+        // packed into one.
+        async function fetchCards(where) {
+            const order = currentSort === 'alpha' ? 'card' : `SUM(${SORTS[currentSort] || SORTS.comments}) OVER (PARTITION BY card) DESC, card`;
+            const packed = await query(`
+                SELECT json_group_array(json_array(${COLUMNS})) AS list
+                FROM (SELECT * FROM (SELECT *, ${CARD} AS card FROM commenter_lobby_overlap WHERE ${where})
+                      ORDER BY ${order}, comments_filed DESC, organization)
+            `);
+            const names = COLUMNS.split(', ');
+            return mergeRows(JSON.parse(packed[0].list).map(row => Object.fromEntries(row.map((value, i) => [names[i], value]))));
+        }
+
         // Load summary stats (updated after merge for accurate org count)
         function updateStats() {
             if (!allMergedRows.length) return;
@@ -778,7 +810,7 @@
                 totalC += (r.comments_filed || 0);
                 totalF += (r.lobby_filings || 0);
             }
-            document.getElementById('statOrgs').textContent = fmtCount(allMergedRows.length);
+            document.getElementById('statOrgs').textContent = allMergedRows.length.toLocaleString();
             document.getElementById('statComments').textContent = fmtCount(totalC);
             document.getElementById('statFilings').textContent = fmtCount(totalF);
         }
@@ -786,13 +818,13 @@
         async function loadStats() {
             try {
                 const rows = await query(`
-                    SELECT COUNT(*) AS orgs,
+                    SELECT COUNT(DISTINCT ${CARD}) AS orgs,
                            SUM(comments_filed) AS comments,
                            SUM(lobby_filings) AS filings
                     FROM commenter_lobby_overlap
                 `);
                 if (rows.length) {
-                    document.getElementById('statOrgs').textContent = fmtCount(rows[0].orgs);
+                    document.getElementById('statOrgs').textContent = rows[0].orgs.toLocaleString();
                     document.getElementById('statComments').textContent = fmtCount(rows[0].comments);
                     document.getElementById('statFilings').textContent = fmtCount(rows[0].filings);
                 }
@@ -810,31 +842,17 @@
             return parts.join(' AND ');
         }
 
-        // Cache all merged rows for client-side pagination
+        // Every card that matches, in the query's order; the page shows them 50 at a time
         let allMergedRows = [];
+        let latest = 0;
 
-        function sortRows(rows) {
-            const copy = [...rows];
-            switch (currentSort) {
-                case 'comments': return copy.sort((a, b) => (b.comments_filed || 0) - (a.comments_filed || 0));
-                case 'filings': return copy.sort((a, b) => (b.lobby_filings || 0) - (a.lobby_filings || 0));
-                case 'income': return copy.sort((a, b) => (b.total_lobby_income || 0) - (a.total_lobby_income || 0));
-                case 'alpha': return copy.sort((a, b) => (a.organization || '').localeCompare(b.organization || ''));
-                default: return copy.sort((a, b) => (b.comments_filed || 0) - (a.comments_filed || 0));
-            }
-        }
-
+        // Reads the cards again. False if a newer request has overtaken this one: its answer is dropped.
         async function fetchAndMerge() {
-            const where = buildWhere();
-            const sql = `
-                SELECT organization, comments_filed, lobby_filings,
-                       total_lobby_income, agencies_commented, lobby_issues
-                FROM commenter_lobby_overlap
-                WHERE ${where}
-                ORDER BY comments_filed DESC
-            `;
-            const rows = await query(sql);
-            allMergedRows = sortRows(mergeRows(rows));
+            const mine = ++latest;
+            const cards = await fetchCards(buildWhere());
+            if (mine !== latest) return false;
+            allMergedRows = cards;
+            return true;
         }
 
         async function doSearch() {
@@ -849,7 +867,7 @@
             document.getElementById('results').innerHTML = '<div class="status">Searching...</div>';
 
             try {
-                await fetchAndMerge();
+                if (!await fetchAndMerge()) return;
                 if (!currentQuery && currentIssue === 'all') updateStats();
                 await loadResults(0);
             } catch (e) {
@@ -870,16 +888,16 @@
 
             let html = '';
             if (offset === 0) {
-                html += `<div class="status"><span class="count">${fmtCount(allMergedRows.length)}</span> organizations found</div>`;
+                html += `<div class="status"><span class="count">${allMergedRows.length.toLocaleString()}</span> organizations found</div>`;
             }
 
             for (const r of page) {
                 const issues = r.lobby_issues ? r.lobby_issues.split(',').slice(0, 8) : [];
                 const extraCount = r.lobby_issues ? r.lobby_issues.split(',').length - 8 : 0;
-                const agencies = r.agencies_commented || '';
+                const agencies = agencyText(r);
 
                 html += `
-                    <div class="result-card" onclick="openDetail('${esc(sqlEsc(r.organization))}')">
+                    <div class="result-card" onclick="openDetail('${jsAttr(r.organization)}')">
                         <div class="card-header">
                             <div class="card-title">${esc(r.organization)}</div>
                             <div class="card-badges">
@@ -889,7 +907,7 @@
                         </div>
                         <div class="card-meta">
                             <div class="meta-item">Lobby income: <span>${fmtMoney(r.total_lobby_income)}</span></div>
-                            <div class="meta-item">Agencies: <span>${esc(agencies)}</span></div>
+                            ${agencies ? `<div class="meta-item">Agencies: <span>${esc(agencies)}</span></div>` : ''}
                         </div>
                         ${issues.length ? `<div class="card-issues">${issues.map(c => `<span class="issue-tag">${esc(c.trim())}</span>`).join('')}${extraCount > 0 ? `<span class="issue-tag">+${extraCount} more</span>` : ''}</div>` : ''}
                     </div>`;
@@ -911,7 +929,7 @@
             try { await loadResults(offset); } catch (e) { /* fail silently */ }
         }
 
-        // Sort controls — re-sort cached merged data without refetching
+        // Sort controls — the query sorts, so each choice reads the cards again
         document.querySelectorAll('#sortControls .chip').forEach(c => {
             c.addEventListener('click', () => {
                 document.querySelectorAll('#sortControls .chip').forEach(x => x.classList.remove('active'));
@@ -919,8 +937,9 @@
                 currentSort = c.dataset.sort;
                 currentOffset = 0;
                 setParams({ sort: currentSort === 'comments' ? null : currentSort });
-                allMergedRows = sortRows(allMergedRows);
-                loadResults(0).catch(() => {});
+                fetchAndMerge().then(current => current && loadResults(0)).catch(e => {
+                    document.getElementById('results').innerHTML = `<div class="status">Error: ${esc(e.message)}</div>`;
+                });
             });
         });
 
@@ -985,14 +1004,9 @@
                 let r = allMergedRows.find(row => row.organization === org);
 
                 if (!r) {
-                    // Fallback: fetch from DB and merge any variants
-                    const rows = await query(`
-                        SELECT organization, comments_filed, lobby_filings,
-                               total_lobby_income, agencies_commented, lobby_issues
-                        FROM commenter_lobby_overlap
-                        WHERE organization LIKE '%${sqlEsc(org.replace(/[%_]/g, ''))}%'
-                    `);
-                    const merged = mergeRows(rows);
+                    // Fallback: ask for this card, then for any name that holds these words
+                    let merged = await fetchCards(`${CARD} = '${sqlEsc(normalizeName(org))}'`);
+                    if (!merged.length) merged = await fetchCards(`organization LIKE '%${sqlEsc(org.replace(/[%_]/g, ''))}%'`);
                     r = merged.find(row => normalizeName(row.organization) === normalizeName(org)) || merged[0];
                 }
 
@@ -1001,7 +1015,7 @@
                     return;
                 }
                 const issues = r.lobby_issues ? r.lobby_issues.split(',') : [];
-                const agencies = r.agencies_commented ? r.agencies_commented.split(',').map(s => s.trim()).filter(Boolean) : [];
+                const agencies = agencyText(r);
 
                 document.getElementById('detailHeader').innerHTML = `
                     <div class="detail-title">${esc(r.organization)}</div>
@@ -1016,7 +1030,7 @@
                 html += `<div class="detail-item"><div class="label">Comments</div><div class="value large">${fmtCount(r.comments_filed)}</div></div>`;
                 html += `<div class="detail-item"><div class="label">Lobby Filings</div><div class="value large">${r.lobby_filings}</div></div>`;
                 html += `<div class="detail-item"><div class="label">Total Lobby Income</div><div class="value large">${fmtNum(r.total_lobby_income)}</div></div>`;
-                html += `<div class="detail-item"><div class="label">Agencies Commented</div><div class="value">${esc(agencies.join(', '))}</div></div>`;
+                if (agencies) html += `<div class="detail-item"><div class="label">Agencies Commented</div><div class="value large">${esc(agencies)}</div></div>`;
                 html += `<div class="detail-item"><div class="label">Issue Areas</div><div class="value large">${issues.length}</div></div>`;
                 html += '</div>';
 

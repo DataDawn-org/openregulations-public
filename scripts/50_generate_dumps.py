@@ -27,7 +27,7 @@ Pipeline:
   3. Build manifest.json, upload to _pending_{week_id}/.
   3b. If this ISO week was already published, keep that set first at its own dated
      address, weekly/{week_id}_{its manifest_generated_at}/, verified, and keep its
-     history line (maintainer's decision 66, decisions_log §964). Fails closed.
+     history line (the maintainer's decision 66, decisions_log §964). Fails closed.
   4. Atomic dated-archive promotion: list+copy+delete each object under
      _pending_{week_id}/ to {week_id}/. R2 metadata ops, fast. Failure
      semantics: mid-run crash leaves _pending_* operator-visible (24h R2
@@ -260,11 +260,11 @@ ARTIFACT_GRAIN_NOTES = {
         "unconditionally and convert to America/New_York. Do not subtract a fixed offset: "
         "36% of the corpus is EST-era and that reintroduces the same one-day error."
     ),
-    # decisions_log §145 (maintainer 2026-09-21). The §129 sentence is reproduced VERBATIM and must
-    # stay that way -- a paraphrase here becomes a second wording that can drift from the one on
-    # the served surface. §129 reasoned that dump readers "see the raw tables and therefore see
+    # decisions_log §145 (the maintainer 2026-09-21), its bulk-text sentence replaced by §1165 (the maintainer
+    # 2026-12-23): about 1 in 80 bulk texts still holds HTML. The sentence is approved word for word, so
+    # don't paraphrase it; the pages and the AI tool carry their own approved words. §129 reasoned that dump readers "see the raw tables and therefore see
     # the distinction without a field": true for PROVENANCE (which table the text came from),
-    # FALSE for TREATMENT (that it was decoded and stripped), which no schema reveals. A dump is
+    # FALSE for TREATMENT (that it was decoded), which no schema reveals. A dump is
     # immutable and its readers have no consumer channel, so this must exist BEFORE the first
     # merged dump, not after.
     "openregs.db.gz": (
@@ -281,7 +281,7 @@ ARTIFACT_GRAIN_NOTES = {
         "lives in comment_texts.comment_text, reached from a comment id through "
         "comment_bodies.body_sha256. Which table a row's text came from IS its provenance -- "
         "there is no stored source column. For the bulk channel: \"Bulk export text has been "
-        "decoded and had HTML markup removed; wording is otherwise as published.\" API text is "
+        "decoded. Some of it still contains HTML; wording is otherwise as published.\" API text is "
         "NOT normalised and still carries the publisher's markup, so the same comment can differ "
         "byte-for-byte between the two channels while saying the same thing. Do not diff one "
         "against the other expecting equality. "
@@ -289,7 +289,7 @@ ARTIFACT_GRAIN_NOTES = {
         "and for rows marked \"No longer posted on regulations.gov\". Such a row is kept with "
         "its metadata and carries no text in either channel present in this copy. An empty "
         "comment text on one of those rows is the intended state. "
-        # Operator classes (maintainer 2026-09-25). DRAFT wording; the served page (deploy/explore/
+        # Operator classes (the maintainer 2026-09-25). DRAFT wording; the served page (deploy/explore/
         # shared.js OPERATOR_NOTE_DRAFT) is the source of truth and §145 requires this note to
         # reuse its sentences -- change both in one commit.
         "A THIRD KIND OF WITHHELD ROW carries comments.suppression_reason of the form "
@@ -321,7 +321,7 @@ ARTIFACT_GRAIN_NOTES = {
         "withdrawal REASON TEXT and its withdrawal BOOLEAN disagree, which we resolve toward "
         "withholding unless a dated per-id check against regulations.gov confirms the comment is "
         "live there. Selecting on withdrawn alone therefore UNDERCOUNTS the withheld set."
-        # Owner queue 1180 part 2d (decisions_log §939 (a), maintainer's decision 91): decision 86's downloads note in its
+        # Owner queue 1180 part 2d (decisions_log §939 (a), the maintainer's decision 91): decision 86's downloads note in its
         # manifest form (2d), approved with BULK_DUMPS.md's (2a) and the dumps changelog's (2c), each its own text.
         " LOBBYING ROWS: every lobbying.db.gz and openregs.db.gz published before 2026-11-21 counts "
         "some lobbying filings' rows more than once (lobbying_activities, lobbying_lobbyists, "
@@ -659,12 +659,15 @@ def s3_delete_object(key: str):
 def s3_move_prefix(src_prefix: str, dst_prefix: str):
     """Atomic-ish promotion: copy each object under src_prefix to dst_prefix,
     then delete from src_prefix. R2 metadata ops, fast for small object counts.
+
+    manifest.json goes LAST, so the week's manifest appears only once every file it lists is in place: a move that
+    dies partway leaves the old manifest (or none), never a new one beside old files.
     """
     log(f"promote: {src_prefix} → {dst_prefix}")
     keys = s3_list_prefix(src_prefix)
     if not keys:
         die(f"No objects found under {src_prefix} to promote")
-    for src_key in sorted(keys):
+    for src_key in sorted(keys, key=lambda k: (k == f"{src_prefix}manifest.json", k)):
         suffix = src_key[len(src_prefix):]
         dst_key = dst_prefix + suffix
         s3_copy_object(src_key, dst_key)
@@ -675,7 +678,7 @@ def s3_move_prefix(src_prefix: str, dst_prefix: str):
 
 
 
-# ── RETENTION LIVES IN THE BUCKET, NOT HERE (maintainer, 2026-09-22) ─────────────────────────────
+# ── RETENTION LIVES IN THE BUCKET, NOT HERE (the maintainer, 2026-09-22) ─────────────────────────────
 # The `--prune` selector, `KEEP_WEEKS`, `prune_weekly_archives()`, the `RETENTION_DELETED`
 # token and the retention selftest were REMOVED here. They were a second deleter that never
 # ran: `weekly_update.sh:1349` invokes this script with no `--prune` and no crontab passes it,
@@ -721,7 +724,7 @@ def promotion_shortfall(manifest_artifacts, month_sizes, month_prefix):
     return bad
 
 
-# ── PROMOTION CAPABILITY (maintainer 2026-09-22, item 4b) ───────────────────────────────────────────
+# ── PROMOTION CAPABILITY (the maintainer 2026-09-22, item 4b) ───────────────────────────────────────────
 # The monthly promotion refuses to run unless the code running it declares the §154 manifest
 # rewrite. Bumped ONLY when the promotion's output contract changes; the selftest pins it.
 #
@@ -753,7 +756,7 @@ def require_promotion_capability():
 
 
 def monthly_manifest_from_weekly(weekly_manifest, month_prefix, dated_prefix):
-    """Build the MONTHLY copy of a manifest from the week's (maintainer's pick, §154, 2026-09-22).
+    """Build the MONTHLY copy of a manifest from the week's (the maintainer's pick, §154, 2026-09-22).
 
     Each artifact's `key` and `url` are rewritten to name that artifact's own
     monthly/<month>/ location, and a top-level `promoted_from` records the
@@ -813,7 +816,7 @@ def write_monthly_manifest(weekly_manifest, month_prefix, dated_prefix, month_ma
     return back
 
 
-# ── THE PROMOTION'S RETRY AND READ-BACK (decisions_log §866, maintainer "1024 -- ok yes"; design
+# ── THE PROMOTION'S RETRY AND READ-BACK (decisions_log §866, the maintainer "1024 -- ok yes"; design
 # working-docs/receipts/2026-11-05_orange_99a52c98/promotion_fix/DESIGN.md; relay datadawn orange #1 item 6c) ──
 # A month left half-copied by an interrupted run is finished FROM THE WEEK ITS FILES CAME FROM, never mixed with
 # another week's bytes, and never by copying over an object already there (under the bucket lock, §865, such a write is
@@ -919,7 +922,18 @@ def _repair_monthly_manifest(month_id: str, dry_run: bool = False) -> int:
     Reads the month's current manifest, derives the source week from its own
     `promoted_from` if present and otherwise from `current_week`, and rewrites it
     through the SAME transform promotion uses. Refuses rather than guesses.
+
+    REFUSED UP FRONT since 2026-12 (row 534; relay datadawn orange #6 item 2, the drafting chat's "(b), test first"):
+    a finished month under monthly/ is never rewritten (the maintainer's ruling on owner queue 1024, decisions_log §866), and
+    rewriting monthly/<month>/manifest.json was this flag's only job. It now stops before any bucket call, with or
+    without --dry-run, and returns 78. The body below is kept as the record of what it did; restoring it needs a
+    ruling that reopens §866.
     """
+    log(f"REPAIR: REFUSED — --repair-monthly-manifest would rewrite monthly/{month_id}/manifest.json, and a finished "
+        "month under monthly/ is never rewritten (the maintainer's ruling on owner queue 1024, decisions_log §866). "
+        "Nothing was read or written.", "ERROR")
+    return 78
+
     month_prefix = f"monthly/{month_id}/"
     key = f"{month_prefix}manifest.json"
     cur = s3_get_json(key)
@@ -1028,7 +1042,7 @@ def _promotion_selftest():
     ck("entry with no filename keeps its original key rather than being blanked",
        monthly_manifest_from_weekly(nofn, mp, dp)["artifacts"][0]["key"] == dp + "x.gz")
 
-    # ── the capability, PINNED (maintainer 2026-09-22 item 4b) ────────────────────────────────────
+    # ── the capability, PINNED (the maintainer 2026-09-22 item 4b) ────────────────────────────────────
     ck("capability constant is declared and self-consistent",
        require_promotion_capability() == "s154-monthly-manifest-rewrite")
     _saved = globals().pop("monthly_manifest_from_weekly")
@@ -1045,7 +1059,7 @@ def _promotion_selftest():
     print("promotion selftest:", "GREEN" if ok else "RED"); return 0 if ok else 1
 
 
-# ── A WEEK PUBLISHED TWICE KEEPS ITS FIRST SET (maintainer's decision 66, decisions_log §964, 2026-11-17) ─────────────────
+# ── A WEEK PUBLISHED TWICE KEEPS ITS FIRST SET (the maintainer's decision 66, decisions_log §964, 2026-11-17) ─────────────────
 # A week can be published twice. The monthly (cron, the 15th) ends with a hand-off weekly whose Phase 5 publishes
 # the ISO week it finishes in, and Saturday's weekly publishes that same week whenever the hand-off finishes Monday to
 # Saturday (UTC): W42 (10-16, 10-17) and W47 (11-16, 11-21). Until §964 the second run overwrote weekly/<week>/ and
@@ -1168,7 +1182,7 @@ def promote_month(week_id: str, dated_prefix: str) -> str:
         month_prefix = f"monthly/{month_id}/"
         month_manifest_key = f"{month_prefix}manifest.json"
 
-        # ── IDEMPOTENCE IS A COMPLETENESS TEST, NOT A PRESENCE TEST (maintainer 2026-09-22) ──
+        # ── IDEMPOTENCE IS A COMPLETENESS TEST, NOT A PRESENCE TEST (the maintainer 2026-09-22) ──
         # The old form was `if s3_list_prefix(f"{month_prefix}manifest.json")` — manifest
         # present ⇒ skip. Copies run in lexical key order and manifest.json sorts 5th of
         # 7, ahead of open_comments.db.gz and openregs.db.gz, so a promotion that died
@@ -1313,7 +1327,7 @@ def promote_month(week_id: str, dated_prefix: str) -> str:
                     f"{month_prefix}{fn} read back as {n} bytes, sha256 {sha[:16]}…; {source_prefix}manifest.json says "
                     f"{w_size} bytes, sha256 {str(w_sha)[:16]}…; manifest deliberately NOT written")
 
-        # Marker last — and REWRITTEN, not copied (maintainer's pick, §154, 2026-09-22): a byte copy of the week's
+        # Marker last — and REWRITTEN, not copied (the maintainer's pick, §154, 2026-09-22): a byte copy of the week's
         # manifest names weekly/<week>/ keys, which the 28-day rule deletes. Written once: a month that already
         # carries a manifest keeps it (the lock refuses a rewrite), and it must already say what the rewrite would.
         if listed is None:
@@ -1383,9 +1397,9 @@ def main():
 
     parser.add_argument("--promotion-selftest", action="store_true", help="run the monthly-promotion completeness selftest and exit")
     parser.add_argument("--repair-monthly-manifest", metavar="YYYY-MM", default=None,
-                        help="rewrite an ALREADY-PROMOTED month's manifest.json to name monthly/ keys "
-                             "(§154). Uses the same transform as promotion, so the two cannot diverge. "
-                             "Pair with --dry-run to print the result without writing.")
+                        help="REFUSED (exit 78, before any bucket call): it would rewrite a finished month's "
+                             "manifest.json, and a finished month under monthly/ is never rewritten (decisions_log "
+                             "§866). Kept so an old command line fails loudly rather than as an unknown flag.")
     parser.add_argument(
         "--dry-run", action="store_true",
         help="Resolve sources + log paths but do not compress/upload.",
@@ -1537,7 +1551,7 @@ def main():
     s3_upload_file(manifest_path, f"{pending_prefix}manifest.json")
     manifest_path.unlink()
 
-    # A week published twice keeps its first set (maintainer's decision 66, decisions_log §964). Before this run's set
+    # A week published twice keeps its first set (the maintainer's decision 66, decisions_log §964). Before this run's set
     # replaces weekly/<week>/, the set already there (if any) is kept at its own dated address and verified. FAILS
     # CLOSED: if it can't be kept, nothing is moved, the current pointer still names what it named, the run fails,
     # and this run's set waits in _pending_ (reaped after a day).
@@ -1552,9 +1566,6 @@ def main():
 
     # Atomic promotion: pending → dated archive.
     s3_move_prefix(pending_prefix, dated_prefix)
-
-    # Update current-pointer manifest (last write before consumers see it).
-    s3_copy_object(f"{dated_prefix}manifest.json", "manifest.json")
 
     # ── Retained vintage record (data-history audit 2026-09-06) ───────────────
     #
@@ -1581,8 +1592,8 @@ def main():
     # the workstation) — immune to any R2 policy. Do not treat either write here as
     # the system of record.
     #
-    # NON-GATING: the dumps are already promoted and visible by this point. A failure
-    # here warns; it must never fail a run whose artifacts shipped.
+    # GATING, and BEFORE the current pointer: the pointer never names a set the record doesn't hold. If either write
+    # fails, or the history can't be read, the run fails here and the root manifest.json is left as it was.
     try:
         s3_copy_object(f"{dated_prefix}manifest.json", f"manifests/{week_id}.json")
 
@@ -1596,12 +1607,13 @@ def main():
                 for a in artifacts
             ],
         }
-        try:
+        # Only an object that is NOT THERE starts a fresh history. A failed read refuses: taken for "none yet", it
+        # would replace every earlier line with this one.
+        existing = []
+        if history_key in s3_list_prefix(history_key):
             body = get_s3_client().get_object(Bucket=R2_BUCKET, Key=history_key)["Body"].read()
             existing = [ln for ln in body.decode("utf-8").splitlines() if ln.strip()]
-        except ClientError:
-            existing = []          # first run, or the object was reaped — start fresh
-        # A week published twice keeps BOTH lines (maintainer's decision 66, decisions_log §964). Idempotent on the
+        # A week published twice keeps BOTH lines (the maintainer's decision 66, decisions_log §964). Idempotent on the
         # PUBLICATION, not the week: only a line with this week_id AND this run's manifest_generated_at is this
         # run's own line written again, and is replaced; every other line, the same week's earlier publication
         # included, is kept. (Until §964 a re-run of the week REPLACED its line, losing the first one's record.)
@@ -1621,8 +1633,12 @@ def main():
         s3_upload_file(history_path, history_key)
         history_path.unlink()
         log(f"  vintage record: manifests/{week_id}.json + {history_key} ({len(kept)} publications)")
-    except Exception as e:                       # noqa: BLE001 — non-gating by design
-        log(f"WARNING: vintage record write failed ({e}) — dumps are published and unaffected")
+    except Exception as e:                       # noqa: BLE001 — any failure to record refuses the pointer
+        die(f"REFUSED to point at {week_id}: its vintage record could not be written ({e}). The set is at "
+            f"{dated_prefix}, but the current pointer (manifest.json) was not updated. Run the dumps again.")
+
+    # Update current-pointer manifest: only now, with the set in place and its record written.
+    s3_copy_object(f"{dated_prefix}manifest.json", "manifest.json")
 
     # ── Monthly archive promotion (2026-09-06 ruling) ─────────────────────────
     #
@@ -1635,11 +1651,11 @@ def main():
     # egress and no re-upload of 22 GB. Idempotent: a second run in the same month sees the
     # manifest already there and skips.
     #
-    # ⊞ THE MONTHLY TIER IS LIVE (maintainer rulings R3/R4, decisions_log §150/§151, 2026-09-22).
+    # ⊞ THE MONTHLY TIER IS LIVE (the maintainer's rulings R3/R4, decisions_log §150/§151, 2026-09-22).
     # A "NOT EFFECTIVE until the bucket-wide 28-day rule is re-scoped" warning stood here from
     # 2026-09-06. It was true when written and is not now.
     #
-    # THE BUCKET'S RULES, read from the Cloudflare dashboard by maintainer 2026-09-22 — three, and
+    # THE BUCKET'S RULES, read from the Cloudflare dashboard by the maintainer 2026-09-22 — three, and
     # NONE of them matches monthly/:
     #   Default Multipart Abort Rule  no prefix    aborts incomplete multipart uploads after 7d
     #   pending-cleanup               _pending_    deletes after 1 day

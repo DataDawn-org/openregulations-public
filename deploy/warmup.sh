@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
-# warmup.sh — Pre-warm key SQLite pages into OS buffer cache
-# Run after Datasette starts to avoid cold-cache timeouts
+# warmup.sh — time the first reads of the OpenRegs database after each restart
+# It used to count 25 tables and search indexes afterwards, to load them into memory. Those counts came out under
+# decisions_log §1130 (and A1): the first reads were fast without them.
 #
 # Usage: bash warmup.sh [host:port]
 #
@@ -10,9 +11,9 @@ set -euo pipefail
 BASE="${1:-http://localhost:8002}"
 API="$BASE/openregs.json"
 
-echo "[$(date '+%H:%M:%S')] Warming up OpenRegs database..."
+echo "[$(date '+%H:%M:%S')] First reads of the OpenRegs database..."
 
-# --- First reads, timed, BEFORE the COUNTs below --------------------------------------------------------------------
+# --- First reads, timed ----------------------------------------------------------------------------------------------
 # The row: working-docs/dated_obligations_2026-10-07_orange_relay15.md (relay datadawn orange #15; the hand install
 # approved 2026-10-07, decisions_log §346). One comment search, one docket query and one comment-text read run
 # first after each restart, so every deploy records the first read of each kind, timed, before any reader.
@@ -71,53 +72,6 @@ first_read docket "SELECT id, title, posted_date FROM comments WHERE docket_id =
 first_read text "SELECT id, comment_text FROM comment_details WHERE id = 'AMS-2006-0079-0006'"
 jlog "first reads done after_ms=$(( $(date +%s%3N) - T0_MS ))"
 # --- end of the first reads ------------------------------------------------------------------------------------------
-
-# Core tables (touch index + data pages)
-tables=(
-    congress_members
-    stock_trades
-    crec_speakers
-    congressional_record
-    member_votes
-    roll_call_votes
-    legislation
-    lobbying_activities
-    spending_awards
-    comments
-    dockets
-    documents
-    federal_register
-    fara_registrants
-    fec_employer_totals
-    committee_memberships
-    committees
-)
-
-for t in "${tables[@]}"; do
-    result=$(curl -s -m 120 "$API?sql=SELECT+COUNT(*)+as+cnt+FROM+${t}&_shape=objects" 2>/dev/null \
-        | python3 -c "import sys,json; d=json.load(sys.stdin); print(f'{d[\"rows\"][0][\"cnt\"]:>12,} rows  {d[\"query_ms\"]:>8.0f}ms')" 2>/dev/null || echo "         TIMEOUT")
-    printf "  %-30s %s\n" "$t" "$result"
-done
-
-# FTS indexes (these are separate B-trees)
-fts_tables=(
-    dockets_fts
-    federal_register_fts
-    comments_fts
-    legislation_fts
-    spending_awards_fts
-    lobbying_fts
-    fara_registrants_fts
-    fec_employer_fts
-)
-
-echo ""
-echo "[$(date '+%H:%M:%S')] Warming FTS indexes..."
-for t in "${fts_tables[@]}"; do
-    result=$(curl -s -m 120 "$API?sql=SELECT+COUNT(*)+as+cnt+FROM+${t}&_shape=objects" 2>/dev/null \
-        | python3 -c "import sys,json; d=json.load(sys.stdin); print(f'{d[\"rows\"][0][\"cnt\"]:>12,} rows  {d[\"query_ms\"]:>8.0f}ms')" 2>/dev/null || echo "         TIMEOUT")
-    printf "  %-30s %s\n" "$t" "$result"
-done
 
 echo ""
 echo "[$(date '+%H:%M:%S')] Warmup complete"
