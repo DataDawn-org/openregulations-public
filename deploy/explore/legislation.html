@@ -703,7 +703,7 @@
 
     <div class="search-header">
         <h1>Legislation Explorer</h1>
-        <p>Search 167,000+ bills and resolutions from Congress 108&ndash;119. Browse by policy area, subject tags, and sponsors. See cosponsors, actions, and full legislative history.</p>
+        <p>Search 382,000+ bills and resolutions from Congress 93&ndash;119. Browse by policy area, subject tags, and sponsors. See cosponsors, actions, and full legislative history.</p>
     </div>
 
     <div class="search-container">
@@ -915,7 +915,7 @@
                 const sponsor = r.sponsor_name ? `${pBadge} ${esc(r.sponsor_name)}${r.sponsor_state ? ' (' + esc(r.sponsor_state) + ')' : ''}` : '';
                 const cgUrl = congressUrl(r);
                 html += `
-                    <div class="result-card" onclick="openBill('${esc(r.bill_id)}')">
+                    <div class="result-card" onclick="openBill('${jsAttr(r.bill_id)}')">
                         <div class="card-header">
                             <div>
                                 ${badge} <span class="congress-badge">${esc(r.congress)}th</span>
@@ -969,7 +969,7 @@
                 let html = `<div class="status"><span class="count">${rows.length}</span> policy areas</div>`;
                 for (const r of rows) {
                     html += `
-                        <div class="browse-card" onclick="filterByPolicy('${sqlEsc(r.policy_area)}')">
+                        <div class="browse-card" onclick="filterByPolicy('${jsAttr(r.policy_area)}')">
                             <div>
                                 <div class="browse-name">${esc(r.policy_area)}</div>
                                 <div class="meta-item">${r.sponsor_count} sponsors &middot; Congress ${r.from_congress}&ndash;${r.to_congress}</div>
@@ -1004,7 +1004,7 @@
 
                 let html = `<div class="status"><span class="count">${rows.length}</span> top subject tags</div><div style="display:flex;flex-wrap:wrap;gap:0.4rem">`;
                 for (const r of rows) {
-                    html += `<span class="subject-tag" onclick="filterBySubject('${sqlEsc(r.subject)}')">${esc(r.subject)} <span style="color:var(--dawn-gold)">${fmt(r.bill_count)}</span></span>`;
+                    html += `<span class="subject-tag" onclick="filterBySubject('${jsAttr(r.subject)}')">${esc(r.subject)} <span style="color:var(--dawn-gold)">${fmt(r.bill_count)}</span></span>`;
                 }
                 html += '</div>';
                 document.getElementById('results').innerHTML = html;
@@ -1036,7 +1036,7 @@
                 rows.forEach((r, i) => {
                     const memberLink = r.sponsor_bioguide_id ? '/explore/member.html?member=' + encodeURIComponent(r.sponsor_bioguide_id) : '';
                     html += `
-                        <div class="top-item" onclick="filterBySponsor('${sqlEsc(r.sponsor_bioguide_id)}')">
+                        <div class="top-item" onclick="filterBySponsor('${jsAttr(r.sponsor_bioguide_id)}')">
                             <div class="top-rank">${i+1}</div>
                             <div class="top-info">
                                 <div class="top-name">${partyBadge(r.sponsor_party)} ${memberLink ? '<a href="' + esc(memberLink) + '" onclick="event.stopPropagation()" style="color:inherit;text-decoration:none;">' + esc(r.sponsor_name) + '</a>' : esc(r.sponsor_name)} (${esc(r.sponsor_state || '')})</div>
@@ -1077,7 +1077,7 @@
                 for (const r of rows) {
                     const badge = billTypeBadge(r.bill_type);
                     html += `
-                        <div class="result-card" onclick="openBill('${esc(r.bill_id)}')">
+                        <div class="result-card" onclick="openBill('${jsAttr(r.bill_id)}')">
                             <div class="card-header">
                                 <div>
                                     ${badge} <span class="congress-badge">${esc(r.congress)}th</span>
@@ -1196,6 +1196,9 @@
             }
         }
 
+        // CRS reports that Congress.gov no longer lists under this number (the same reports as on research.html)
+        const CRS_GONE = new Map([["R43434", "Congress.gov no longer lists this report in its public data."], ["R48977", "Congress.gov now lists this report as R48978."]]);
+
         async function renderOverview(bill, cosponsorCount, actionCount) {
             let html = '<div class="detail-grid">';
             html += `<div class="detail-item"><div class="label">Bill ID</div><div class="value">${esc(bill.bill_id)}</div></div>`;
@@ -1229,7 +1232,7 @@
             // CRS Reports
             try {
                 const crsReports = await query(`
-                    SELECT cr.id, cr.title, cr.publish_date, cr.html_url, cr.pdf_url
+                    SELECT DISTINCT cr.id, cr.title, cr.publish_date, cr.html_url, cr.pdf_url
                     FROM crs_report_bills crb
                     JOIN crs_reports cr ON cr.id = crb.report_id
                     WHERE crb.bill_id = '${sqlEsc(bill.bill_id)}'
@@ -1240,11 +1243,12 @@
                     html += '<div style="display:flex;flex-direction:column;gap:0.5rem;margin-bottom:1rem">';
                     for (const rpt of crsReports) {
                         const rptUrl = rpt.html_url || rpt.pdf_url || '';
-                        const dateStr = rpt.publish_date ? `<span style="color:var(--text-muted);font-size:0.8rem;margin-left:0.5rem">${esc(rpt.publish_date)}</span>` : '';
+                        const dateStr = rpt.publish_date ? `<span style="color:var(--text-muted);font-size:0.8rem;margin-left:0.5rem">${esc(rpt.publish_date.slice(0, 10))}</span>` : '';
+                        const goneStr = CRS_GONE.has(rpt.id) ? '<span style="color:var(--text-muted);font-size:0.8rem;margin-left:0.5rem">' + esc(CRS_GONE.get(rpt.id)) + '</span>' : '';
                         if (rptUrl) {
-                            html += `<div style="font-size:0.9rem;font-weight:300;line-height:1.5"><a href="${esc(rptUrl)}" target="_blank" class="doc-link">${esc(rpt.title)}</a>${dateStr}</div>`;
+                            html += `<div style="font-size:0.9rem;font-weight:300;line-height:1.5"><a href="${esc(safeUrl(rptUrl))}" target="_blank" class="doc-link">${esc(rpt.title)}</a>${dateStr}${goneStr}</div>`;
                         } else {
-                            html += `<div style="font-size:0.9rem;font-weight:300;line-height:1.5;color:var(--text-secondary)">${esc(rpt.title)}${dateStr}</div>`;
+                            html += `<div style="font-size:0.9rem;font-weight:300;line-height:1.5;color:var(--text-secondary)">${esc(rpt.title)}${dateStr}${goneStr}</div>`;
                         }
                     }
                     html += '</div>';
@@ -1256,7 +1260,7 @@
             // Cross-links
             html += '<div class="section-title">Explore Connections</div>';
             html += '<div style="display:flex;flex-wrap:wrap;gap:1rem;margin-top:0.5rem">';
-            if (bill.url) html += `<a href="${esc(bill.url)}" target="_blank" class="doc-link">View on Congress.gov &rarr;</a>`;
+            if (bill.url) html += `<a href="${esc(safeUrl(bill.url))}" target="_blank" class="doc-link">View on Congress.gov &rarr;</a>`;
             if (bill.policy_area) html += `<a href="/explore/regulation.html?q=${encodeURIComponent(bill.policy_area)}" class="doc-link">Related Regulations &rarr;</a>`;
             if (bill.policy_area) html += `<a href="/explore/lobbying.html?q=${encodeURIComponent(bill.policy_area)}" class="doc-link">Related Lobbying &rarr;</a>`;
             html += `<a href="/explore/entity.html?q=${encodeURIComponent(bill.title.substring(0, 60))}" class="doc-link">Entity Search &rarr;</a>`;
@@ -1338,7 +1342,7 @@
             let html = `<div class="status"><span class="count">${rows.length}</span> subject tag${rows.length !== 1 ? 's' : ''}</div>`;
             html += '<div style="display:flex;flex-wrap:wrap;gap:0.4rem">';
             for (const r of rows) {
-                html += `<span class="subject-tag" onclick="closeDetail();filterBySubject('${sqlEsc(r.subject)}')">${esc(r.subject)}</span>`;
+                html += `<span class="subject-tag" onclick="closeDetail();filterBySubject('${jsAttr(r.subject)}')">${esc(r.subject)}</span>`;
             }
             html += '</div>';
             document.getElementById('detailContent').innerHTML = html;

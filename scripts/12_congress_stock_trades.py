@@ -7,7 +7,7 @@ script with subcommands. Downloads member data, Senate eFD official filings,
 House PTR PDFs, and legacy third-party Senate data.
 
 Data sources:
-  - Congress members: unitedstates/congress-legislators GitHub (no auth)
+  - Congress members: unitedstates/congress-legislators GitHub (no auth); House members who left, clerk.house.gov (no auth)
   - Senate trades: efdsearch.senate.gov (CSRF auth, official, preferred)
   - Senate legacy: senate-stock-watcher-data GitHub (no auth, third-party, no license). Not a government
     source: fetched only when --senate is asked for, never in a full run, and the build never reads it
@@ -87,6 +87,10 @@ LOG_DIR = PROJECT_DIR / "logs"
 LEGISLATORS_CURRENT = "https://raw.githubusercontent.com/unitedstates/congress-legislators/gh-pages/legislators-current.json"
 LEGISLATORS_HISTORICAL = "https://raw.githubusercontent.com/unitedstates/congress-legislators/gh-pages/legislators-historical.json"
 
+# The House Clerk's own list: who sits, and who left which seat on which day
+CLERK_MEMBERS = "https://clerk.house.gov/xml/lists/MemberData.xml"
+CLERK_COPY_DAYS = 14    # an older saved copy is named in the weekly's summary (weekly_update.sh reads the CLERK_LIST_STALE line)
+
 # Data sources — Senate legacy (third-party)
 SENATE_STOCK_DATA = "https://raw.githubusercontent.com/timothycarambat/senate-stock-watcher-data/master/aggregate/all_transactions.json"
 
@@ -101,11 +105,23 @@ EFD_SEARCH_URL = f"{EFD_ROOT}/search/"
 EFD_REPORTS_URL = f"{EFD_ROOT}/search/report/data/"
 EFD_BATCH_SIZE = 100
 EFD_REPORT_TYPE_PTR = "[11]"  # Report type 11 = Periodic Transaction Report
-# Re-authentication cap (relay datadawn orange #9 item 1, decisions_log §551 A): at most 3 per run, backing off
-# 30 s, 60 s, 120 s, then give up. On 2026-10-24 a 403 on every search re-logged in 975 times in 4 minutes with no
-# delay, until RecursionError. Test: selftest_efd_reauth_cap.py.
-EFD_MAX_REAUTH = 3
-EFD_REAUTH_BACKOFF = (30, 60, 120)
+# Re-authentication cap (relay datadawn orange #9 item 1, decisions_log §551 A): on 2026-10-24 a 403 on every search
+# re-logged in 975 times in 4 minutes with no delay, until RecursionError. Was at most 3 per run (30/60/120 s).
+# Relay datadawn blue #1 item 2 (session f3e0deb8; orange 15e80665's #21 option (b), tightened; the owner's July words
+# "we stop period", input in §1050 that no section applies to this step, decisions_log :47874): the eFD phase stops
+# at the first refusal. A plain 403 (a
+# session may simply have expired) gets ONE re-login per run, after 30 s; a 403 after it ends the phase. Akamai's block
+# page ends it with no re-login; a 429 ends it; 5 requests in a row unavailable end it. Tests:
+# selftest_efd_reauth_cap.py and selftest_efd_block_paths.py.
+EFD_MAX_REAUTH = 1
+EFD_REAUTH_BACKOFF = (30,)
+EFD_TIMEOUT = 60                 # seconds; every eFD request carries one, so a hang counts as unavailable
+EFD_UNAVAILABLE_IN_A_ROW = 5     # a 5xx, a timeout or a refused connection, this many in a row, ends the phase
+                                 # (as green's APHIS stop, round 3); any other answer resets the count
+# Akamai's refusal (decisions_log §813, measured 11-01: `Server: AkamaiGHost`, an `X-Reference-Error` header, an
+# "Access Denied" page with an errors.edgesuite.net reference). Answered by Akamai = a block page at any status; the
+# page markers are read only at 4xx/5xx (the markers orange 15e80665's 12-19 probe greps for).
+EFD_BLOCK_BODY_MARKERS = ("edgesuite", "access denied", "reference #", "akamai")
 
 # Data sources — House PTR PDFs
 PTR_PDF_URL = "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/{year}/{doc_id}.pdf"
@@ -178,6 +194,93 @@ def create_session():
 # Phase: Members
 # ═══════════════════════════════════════════════════════════════════════════════
 
+def read_clerk_list(data):
+    """(IDs of sitting members, {ID of a member who left: ISO date}) from the Clerk's MemberData.xml. Raises ValueError if it can't be the whole list."""
+    root = ET.fromstring(data)
+    sitting = {(b.text or "").strip() for b in root.findall("members/member/member-info/bioguideID")} - {""}
+    if len(sitting) < 400:
+        raise ValueError(f"only {len(sitting)} sitting members")
+    left = {}
+    for p in root.findall("members/member/predecessor-info"):
+        day = p.find("pred-vacate-date")
+        try:
+            left[(p.findtext("pred-memindex") or "").strip()] = datetime.strptime(day.get("date"), "%Y%m%d").strftime("%Y-%m-%d")
+        except (AttributeError, TypeError, ValueError):
+            continue
+    return sitting, {b: d for b, d in left.items() if b and b not in sitting}
+
+
+def mark_house_departures(session, members, term_start):
+    """congress-legislators can list a member for weeks after they leave. Where the House Clerk says a House member left during the present term,
+    the member becomes not current, last_served the day the seat fell vacant. If the Clerk's list can't be had, the last good copy is used;
+    without a readable one, members stay as the source has them. Never raises for the list or its copy."""
+    kept = OUTPUT_DIR / "clerk_member_data.xml"
+    try:
+        resp = session.get(CLERK_MEMBERS, timeout=60)
+        resp.raise_for_status()
+        sitting, left = read_clerk_list(resp.content)
+    except (requests.RequestException, ET.ParseError, ValueError) as e:
+        why = f"House Clerk's member list not read ({type(e).__name__}: {e})"
+        try:
+            sitting, left = read_clerk_list(kept.read_bytes())
+            saved = date.fromtimestamp(kept.stat().st_mtime)
+            log.warning(f"  {why}; using the copy saved {saved}")
+            if (date.today() - saved).days > CLERK_COPY_DAYS:
+                log.warning(f"  CLERK_LIST_STALE: House Clerk's member list last read {saved}, over {CLERK_COPY_DAYS} days ago; members who left since then may show as current")
+        except (OSError, ET.ParseError, ValueError) as e2:
+            log.warning(f"  {why}, and no readable copy ({type(e2).__name__}); members who left are not checked")
+            log.warning("  CLERK_LIST_STALE: House Clerk's member list not read and no readable copy kept; members who left may show as current")
+            return
+    else:
+        try:
+            new = kept.with_suffix(".tmp")
+            new.write_bytes(resp.content)
+            os.replace(new, kept)
+        except OSError as e:
+            log.warning(f"  House Clerk's member list read, but its copy wasn't saved ({type(e).__name__})")
+    house = [m for m in members if m["is_current"] and m["chamber"] == "House"]
+    for m in house:
+        day = left.get(m["bioguide_id"])
+        if day and term_start[m["bioguide_id"]] <= day <= m["last_served"]:
+            m["is_current"], m["last_served"] = False, day
+            log.info(f"  Left the House, says the Clerk: {m['bioguide_id']} on {day}")
+    unknown = sorted(m["bioguide_id"] for m in house if m["is_current"] and m["bioguide_id"] not in sitting)
+    if unknown:
+        log.warning(f"  {len(unknown)} current House members aren't on the Clerk's list, which gives no departure for them: {', '.join(unknown[:10])}")
+
+
+def save_senate_ids(current, historical):
+    """lis_crosswalk.json: the Senate's own ID for a senator -> bioguide ID. 05 links Senate votes to members with it, so it is brought up to
+    date from each week's lists. An ID they no longer carry stays. Never raises for this file."""
+    kept, new, notes = OUTPUT_DIR / "lis_crosswalk.json", {}, []
+    try:
+        old = json.loads(kept.read_text())
+        old = old if isinstance(old, dict) else {}
+    except (OSError, ValueError):
+        old = {}
+    for leg in current + historical:
+        ids = leg.get("id", {})
+        lis, bio = ids.get("lis"), ids.get("bioguide")
+        if lis and bio and new.setdefault(lis, bio) != bio:
+            notes.append(f"{lis} is on two people, {new[lis]} and {bio}; {new[lis]} has it")
+    notes += [f"{i} is no longer on the lists, kept for {old[i]}" for i in sorted(old.keys() - new.keys())]
+    notes += [f"{i} was {old[i]}, now {new[i]}" for i in sorted(old.keys() & new.keys()) if old[i] != new[i]]
+    notes += [f"{leg['id']['bioguide']} sits in the Senate without one, so their votes link to nobody" for leg in current
+              if leg.get("id", {}).get("bioguide") and not leg["id"].get("lis") and (leg.get("terms") or [{}])[-1].get("type") == "sen"]
+    out = {**old, **new}
+    if out != old:
+        try:
+            tmp = kept.with_suffix(".tmp")
+            tmp.write_text(json.dumps(out, indent=2, sort_keys=True))
+            os.replace(tmp, kept)
+            log.info(f"  Senate IDs: {len(out)}, {len(out.keys() - old.keys())} new")
+        except OSError as e:
+            tmp.unlink(missing_ok=True)
+            notes.append(f"the list wasn't saved ({type(e).__name__})")
+    if notes:
+        log.warning(f"  {len(notes)} Senate ID note(s): " + "; ".join(notes[:10]))
+
+
 def phase_members(session):
     """Download congress-legislators data and build unified member lookup."""
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -187,6 +290,8 @@ def phase_members(session):
     log.info("─" * 50)
     log.info("Downloading congress-legislators data...")
     all_members = []
+    term_start = {}
+    lists = {}
 
     for url, label in [(LEGISLATORS_CURRENT, "current"), (LEGISLATORS_HISTORICAL, "historical")]:
         log.info(f"  Fetching {label} legislators...")
@@ -194,6 +299,7 @@ def phase_members(session):
         resp.raise_for_status()
         legislators = resp.json()
         log.info(f"  {label}: {len(legislators)} members")
+        lists[label] = legislators
 
         # Save raw
         raw_file = OUTPUT_DIR / f"legislators-{label}.json"
@@ -219,6 +325,8 @@ def phase_members(session):
             terms = leg.get("terms", [])
             latest_term = terms[-1] if terms else {}
             first_term = terms[0] if terms else {}
+            if label == "current":
+                term_start[bio_id] = latest_term.get("start", "")
 
             # Build all name variants for matching
             name_variants = set()
@@ -272,6 +380,8 @@ def phase_members(session):
         if bid not in seen or m["is_current"]:
             seen[bid] = m
     members = list(seen.values())
+    mark_house_departures(session, members, term_start)
+    save_senate_ids(lists["current"], lists["historical"])
 
     # Save processed
     output_file = OUTPUT_DIR / "members_lookup.json"
@@ -309,6 +419,29 @@ class EFDLandingRefused(EFDGiveUp):
     orange #38; test: selftest_efd_block_paths.py's landing403, landing503 and search403 legs)."""
 
 
+class EFDBlocked(EFDGiveUp):
+    """Akamai answered (its block page), or the site answered 401 or 429: the eFD phase stops at once, with no re-login
+    (relay datadawn blue #1 item 2, session f3e0deb8; test: selftest_efd_block_paths.py's searchblock, pageblock and
+    pages429 legs)."""
+
+
+class EFDUnavailable(EFDGiveUp):
+    """EFD_UNAVAILABLE_IN_A_ROW requests in a row were unavailable (a 5xx, a timeout, a refused connection): the eFD
+    phase stops (relay datadawn blue #1 item 2; test: selftest_efd_block_paths.py's pages500, pages500reset and
+    pagetimeout legs)."""
+
+
+def efd_block_page(r):
+    """True when Akamai answered: its server or reference header at any status, or its page markers at 4xx/5xx."""
+    h = {str(k).lower(): str(v) for k, v in (getattr(r, "headers", None) or {}).items()}
+    if "akamaighost" in h.get("server", "").lower() or "x-reference-error" in h:
+        return True
+    if r.status_code >= 400:
+        body = (getattr(r, "text", "") or "")[:65536].lower()
+        return any(m in body for m in EFD_BLOCK_BODY_MARKERS)
+    return False
+
+
 class EFDSession:
     """Manages authenticated session with efdsearch.senate.gov."""
 
@@ -319,13 +452,44 @@ class EFDSession:
         })
         self.csrf_token = None
         self.reauth_count = 0
+        self.unavailable = 0          # requests in a row unavailable (EFD_UNAVAILABLE_IN_A_ROW)
         self._authenticate()
 
+    def _note_unavailable(self, where, why):
+        self.unavailable += 1
+        if self.unavailable >= EFD_UNAVAILABLE_IN_A_ROW:
+            raise EFDUnavailable(f"Senate eFD gave up: {self.unavailable} requests in a row unavailable "
+                                 f"(last: {where}, {why})")
+
+    def _send(self, method, url, where, **kw):
+        """Every eFD request goes through here: a timeout on each; Akamai's block page or a 429 ends the phase at once
+        (EFDBlocked); a 5xx, a timeout or a refused connection counts toward EFD_UNAVAILABLE_IN_A_ROW (EFDUnavailable
+        at the limit; below it the answer, or the error, goes back to the caller as before); any other answer resets
+        the count. A 403 is left to the caller (one re-login per run)."""
+        kw.setdefault("timeout", EFD_TIMEOUT)
+        try:
+            r = getattr(self.session, method)(url, **kw)
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
+            self._note_unavailable(where, type(e).__name__)
+            raise
+        if efd_block_page(r):
+            raise EFDBlocked(f"Senate eFD gave up: {where} answered a block page (HTTP {r.status_code}); "
+                             f"no re-login, the phase stops at the first refusal")
+        if r.status_code in (401, 429):
+            raise EFDBlocked(f"Senate eFD gave up: {where} answered HTTP {r.status_code}; the phase stops at the first "
+                             f"refusal")
+        if r.status_code >= 500:
+            self._note_unavailable(where, f"HTTP {r.status_code}")
+        else:
+            self.unavailable = 0
+        return r
+
     def _reauthenticate(self, where):
-        """Re-authenticate after a 403, at most EFD_MAX_REAUTH times per run, with backoff; then raise EFDGiveUp."""
+        """Re-authenticate after a plain 403, at most EFD_MAX_REAUTH times per run (once), after its wait; then raise
+        EFDGiveUp."""
         if self.reauth_count >= EFD_MAX_REAUTH:
-            raise EFDGiveUp(f"Senate eFD gave up: {where} still answers 403 after "
-                            f"{EFD_MAX_REAUTH} re-authentications")
+            raise EFDGiveUp(f"Senate eFD gave up: {where} answered 403 after the run's "
+                            f"{EFD_MAX_REAUTH} re-login; the phase stops")
         delay = EFD_REAUTH_BACKOFF[self.reauth_count]
         self.reauth_count += 1
         log.warning(f"Session expired ({where}), re-authenticating "
@@ -336,7 +500,7 @@ class EFDSession:
     def _authenticate(self):
         """Accept the usage agreement and get CSRF token."""
         # Step 1: Get landing page
-        r = self.session.get(EFD_LANDING_URL)
+        r = self._send("get", EFD_LANDING_URL, "landing page")
         if r.status_code >= 400:
             raise EFDLandingRefused(f"Senate eFD refused the landing page: HTTP {r.status_code}")
 
@@ -348,8 +512,8 @@ class EFDSession:
 
         # Step 3: Accept agreement. Its answer is checked: the landing page alone can set the CSRF cookie that
         # step 4 reads, so a refused agreement used to log "Authenticated" anyway.
-        agreed = self.session.post(
-            EFD_LANDING_URL,
+        agreed = self._send(
+            "post", EFD_LANDING_URL, "usage agreement",
             data={
                 "csrfmiddlewaretoken": form_csrf,
                 "prohibition_agreement": "1",
@@ -371,8 +535,8 @@ class EFDSession:
     def search_reports(self, start=0, length=EFD_BATCH_SIZE, start_date="01/01/2012 00:00:00"):
         """Search for PTR filings. Returns (total_count, list_of_reports)."""
         while True:
-            r = self.session.post(
-                EFD_REPORTS_URL,
+            r = self._send(
+                "post", EFD_REPORTS_URL, "report search",
                 data={
                     "start": str(start),
                     "length": str(length),
@@ -401,10 +565,13 @@ class EFDSession:
         """Fetch and parse a single PTR report page. Returns list of transactions."""
         full_url = f"{EFD_ROOT}{report_url}" if report_url.startswith("/") else report_url
 
-        r = self.session.get(full_url)
+        r = self._send("get", full_url, "report page")
         if r.status_code == 403 or r.url == EFD_LANDING_URL:
             self._reauthenticate("report page")
-            r = self.session.get(full_url)
+            r = self._send("get", full_url, "report page (after the re-login)")
+            if r.status_code == 403 or r.url == EFD_LANDING_URL:
+                raise EFDGiveUp("Senate eFD gave up: a report page still answers 403 after the run's one re-login; "
+                                "the phase stops")
 
         r.raise_for_status()
 
@@ -510,7 +677,7 @@ def phase_senate_efd():
 
     Authenticates via CSRF token, fetches report listings in batches,
     then downloads individual report pages and extracts transaction rows.
-    Rate limited to 1s between requests. Auto-reauthenticates on 403.
+    Rate limited to 1s between requests. Re-authenticates once per run on a plain 403; stops at the first refusal.
     """
     efd_dir = STOCK_DIR / "senate_efd"
     efd_dir.mkdir(parents=True, exist_ok=True)

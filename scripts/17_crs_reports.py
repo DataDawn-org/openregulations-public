@@ -13,15 +13,21 @@ Source: Congress.gov API (api.congress.gov/v3/crsreport)
 Auth: Congress.gov API key (in config.json)
 
 Usage:
-    python3 17_crs_reports.py                    # incremental (new since last run)
-    python3 17_crs_reports.py --full             # download all ~13,600 reports
-    python3 17_crs_reports.py --limit 100        # stop after 100 reports
+    python3 17_crs_reports.py                    # what we don't hold, or CRS has revised since
+    python3 17_crs_reports.py --full             # every report again, whatever its date
+    python3 17_crs_reports.py --limit 100        # at most 100 reports (default 1,000; the rest next time)
+    python3 17_crs_reports.py --again 5000       # also the 5,000 copies read longest ago (default 400)
+    python3 17_crs_reports.py --minutes 300      # at most 300 minutes for the reports (default 60)
     python3 17_crs_reports.py --dry-run          # list reports without downloading details
+
+Exit 1: the whole list couldn't be read, Congress.gov stopped answering, or the time was over. What it got by then
+is stored, and the next run asks for the rest.
 """
 
 import argparse
 import json
 import logging
+import os
 import sys
 import time
 from datetime import datetime
@@ -45,7 +51,15 @@ LOG_DIR = PROJECT_DIR / "logs"
 STATE_FILE = LOG_DIR / "crs_state.json"
 
 PAGE_SIZE = 250  # max per Congress.gov API page
+PAGE_STEPS = (200, 125)  # how far apart the pages of the list start: they overlap (fetch_report_list)
 REQUEST_DELAY = 0.5  # seconds between API calls
+MOST = 1000  # reports fetched in one run; the log names what's left
+AGAIN = 400  # copies read longest ago that a run reads again: the list's date misses new versions, PDFs and authors
+LIST_LIMIT = 1200  # seconds for the whole list; Congress.gov takes half a minute for some pages on some days
+LIST_SHORT = 0.98  # a list with fewer than this share of the reports we hold isn't the whole one
+MINUTES = 60  # for the reports of one run
+SILENT = 5  # reports in a row without an answer (each asked for several times): Congress.gov is down
+REPLACED_DIR = PROJECT_DIR / "crs_reports_replaced"  # our copy of a report before CRS revised it
 
 # === Logging ===
 LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -69,13 +83,27 @@ except Exception:
 def create_session():
     session = requests.Session()
     retries = Retry(
-        total=5, backoff_factor=2,
+        total=5, read=1, backoff_factor=2,  # read=1: a time-out is repeated once here, then by ask(), which says so
         status_forcelist=[429, 500, 502, 503, 504],
         respect_retry_after_header=True,
     )
     session.mount("https://", HTTPAdapter(max_retries=retries, pool_maxsize=4))
-    session.headers.update({"User-Agent": USER_AGENT})
+    session.headers.update({"User-Agent": USER_AGENT, "X-Api-Key": API_KEY})  # the key never in an address: errors log those
     return session
+
+
+def ask(session, url, params, waits=(15, 60)):
+    """One answer from Congress.gov; after a time-out it asks again, once for each wait."""
+    for wait in (*waits, None):
+        try:
+            resp = session.get(url, params=params, timeout=30)
+            resp.raise_for_status()
+            return resp.json()
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
+            if wait is None:
+                raise
+            log.warning(f"  no answer ({type(e).__name__}); asking again in {wait}s")
+            time.sleep(wait)
 
 
 # === State Management ===
@@ -90,88 +118,112 @@ def save_state(state):
 
 
 # === API Functions ===
-def fetch_report_list(session, since_dt=None, limit=None):
-    """Fetch list of all CRS report IDs from Congress.gov API.
+class BadList(requests.exceptions.RequestException):
+    """An answer came, but it can't be the list."""
 
-    Uses the API's server-side `fromDateTime` parameter to filter incrementally.
-    Without it the script would page through all ~14K reports and post-filter
-    client-side — for a week-old `since_dt` that's ~56 pages of work returning
-    ~50 matches, with a fair chance of hitting a urllib3 read timeout partway
-    through and exiting non-zero. See incident_log 2026-05-23.
+
+def fetch_report_list(session, since=None):
+    """Congress.gov's list of CRS reports: {id: the day it was last changed}; with `since`, only what changed after it.
+
+    A run reads the whole list (about 75 pages): asking only for what changed since the last run lost every
+    report that failed once, because the next run started after it. The pages don't fit together: where one
+    ends and the next begins the list can repeat one entry and leave another out. So they overlap, and what
+    came in is held against the count the list gives (as in 18_nominations_treaties.py).
     """
-    reports = []
-    offset = 0
-
-    log.info("Fetching CRS report list...")
-
-    while True:
-        if limit and len(reports) >= limit:
-            log.info(f"Reached limit of {limit} reports")
-            return reports[:limit]
-
-        params = {
-            "api_key": API_KEY,
-            "limit": PAGE_SIZE,
-            "offset": offset,
-            "format": "json",
-        }
-        # Server-side filter — narrows the result set from ~14K to whatever
-        # actually changed since the last run.
-        if since_dt:
-            params["fromDateTime"] = since_dt
-
-        resp = session.get(f"{CONGRESS_API}/crsreport", params=params, timeout=30)
-        resp.raise_for_status()
-        data = resp.json()
-
-        items = data.get("CRSReports", data.get("crsReports", []))
-        if not items:
+    log.info(f"Fetching CRS report list{f' (changed since {since})' if since else ''}...")
+    listed, count, end, told = {}, None, time.monotonic() + LIST_LIMIT, time.monotonic()
+    for step in PAGE_STEPS:
+        offset = 0
+        while True:
+            params = {"limit": PAGE_SIZE, "offset": offset, "format": "json"}
+            if since:
+                params["fromDateTime"] = since
+            try:
+                if time.monotonic() > end:
+                    raise requests.exceptions.Timeout(f"the list took longer than {LIST_LIMIT} s")
+                data = ask(session, f"{CONGRESS_API}/crsreport", params)
+                said = (data.get("pagination") or {}).get("count") if isinstance(data, dict) else None
+                if not isinstance(said, int) or (said == 0 and not since):
+                    raise BadList(f"a page of the list gives {said!r} as its count")
+            except requests.exceptions.RequestException:
+                if step == PAGE_STEPS[0]:
+                    raise
+                break  # the first pass is whole: what it brought is used
+            count = said
+            items = data.get("CRSReports", data.get("crsReports", []))
+            for item in items:
+                if item.get("id"):
+                    listed[item["id"]] = item.get("updateDate") or ""
+            if time.monotonic() - told > 60:
+                told = time.monotonic()
+                log.info(f"  {len(listed)} of {count} listed so far")
+            offset += step
+            time.sleep(REQUEST_DELAY)
+            if not items or not data.get("pagination", {}).get("next"):
+                break
+        if len(listed) >= count:
             break
+    else:
+        log.warning(f"  the list says it has {count} reports, but only {len(listed)} came in")
+    log.info(f"Found {len(listed)} CRS reports")
+    return listed
 
-        for item in items:
-            report_id = item.get("id")
-            if not report_id:
-                continue
-            # Defensive client-side filter — fromDateTime should already have
-            # narrowed the response. Keep this as a belt-and-suspenders guard
-            # in case the API parameter ever stops behaving.
-            if since_dt and item.get("updateDate", "") < since_dt:
-                continue
-            reports.append({
-                "id": report_id,
-                "title": item.get("title", ""),
-                "updateDate": item.get("updateDate", ""),
-                "publishDate": item.get("publishDate", ""),
-                "status": item.get("status", ""),
-                "contentType": item.get("contentType", ""),
-            })
 
-        total = data.get("pagination", {}).get("count", "?")
-        log.info(f"  Fetched {len(reports)} / {total} report IDs")
+def held_reports():
+    """What we hold: {id: the day our copy was last changed}. A file that can't be read counts as not held."""
+    held = {}
+    for f in OUTPUT_DIR.glob("*.json"):
+        try:
+            held[f.stem] = json.loads(f.read_text()).get("updateDate") or ""
+        except (ValueError, OSError, AttributeError):
+            log.warning(f"  {f.name} can't be read; it's fetched again")
+    return held
 
-        offset += PAGE_SIZE
-        time.sleep(REQUEST_DELAY)
 
-        # Check if there's a next page
-        if not data.get("pagination", {}).get("next"):
-            break
-
-    log.info(f"Found {len(reports)} CRS reports")
-    return reports
+def store_report(rid, detail):
+    """Write one report, whole or not at all; our older copy, if it differs, goes to REPLACED_DIR first."""
+    out_file = OUTPUT_DIR / f"{rid}.json"
+    text = json.dumps(detail, indent=2, ensure_ascii=False)
+    if out_file.exists():
+        old = out_file.read_bytes()
+        if old == text.encode():
+            os.utime(out_file)  # read again today: its turn is over
+            return
+        try:
+            ours = json.loads(old)
+            day = (ours.get("updateDate") or "undated")[:10]
+        except (ValueError, AttributeError):
+            ours, day = {}, "unreadable"
+        gone = [k for k in ("summary", "pdf_url", "relatedBills") if ours.get(k) and not detail.get(k)]
+        if gone and (detail.get("updateDate") or "") <= (ours.get("updateDate") or ""):
+            log.warning(f"  {rid}: no newer date, but nothing under {', '.join(gone)} any more; ours stays")
+            os.utime(out_file)
+            return
+        kept = REPLACED_DIR / rid
+        kept.mkdir(parents=True, exist_ok=True)
+        n = 1
+        while (kept / f"{day}.{n}.json").exists():
+            n += 1
+        (kept / f"{day}.{n}.json").write_bytes(old)
+    part = OUTPUT_DIR / f".{rid}.part"
+    try:
+        part.write_text(text)
+        os.replace(part, out_file)
+    finally:
+        part.unlink(missing_ok=True)
 
 
 def download_report_detail(session, report_id):
     """Download full detail for a single CRS report."""
-    params = {"api_key": API_KEY, "format": "json"}
-    resp = session.get(f"{CONGRESS_API}/crsreport/{report_id}", params=params, timeout=30)
-    resp.raise_for_status()
-    data = resp.json()
+    data = ask(session, f"{CONGRESS_API}/crsreport/{report_id}", {"format": "json"}, waits=(15,))
 
     report = data.get("CRSReport", data.get("crsReport", data))
+    if report.get("id") != report_id or not report.get("title"):
+        raise ValueError("the answer isn't this report")
 
     # Extract structured fields
     result = {
-        "id": report.get("id", report_id),
+        "id": report_id,
         "title": report.get("title", ""),
         "publishDate": report.get("publishDate", ""),
         "updateDate": report.get("updateDate", ""),
@@ -220,8 +272,10 @@ def download_report_detail(session, report_id):
 # === Main ===
 def main():
     parser = argparse.ArgumentParser(description="Download CRS reports from Congress.gov")
-    parser.add_argument("--full", action="store_true", help="Download all reports")
-    parser.add_argument("--limit", type=int, help="Stop after N reports")
+    parser.add_argument("--full", action="store_true", help="Read every report again, whatever its date")
+    parser.add_argument("--limit", type=int, help=f"Fetch at most N reports (default {MOST})")
+    parser.add_argument("--again", type=int, default=AGAIN, help=f"Read the N copies again that were read longest ago (default {AGAIN})")
+    parser.add_argument("--minutes", type=int, default=MINUTES, help=f"Stop fetching reports after N minutes (default {MINUTES})")
     parser.add_argument("--dry-run", action="store_true", help="List reports without downloading details")
     args = parser.parse_args()
 
@@ -231,73 +285,84 @@ def main():
 
     state = load_state()
     session = create_session()
+    held = held_reports()
+    whole = True  # the whole list was read
+    stopped = None  # why the run ended before its last report
 
-    since_dt = None if args.full else state["last_update"]
-    if since_dt:
-        log.info(f"=== CRS Reports Download (since {since_dt}) ===")
-    else:
-        log.info("=== CRS Reports Download (full) ===")
-
-    # Fetch report list
-    report_list = fetch_report_list(session, since_dt=since_dt, limit=args.limit)
-
+    log.info(f"=== CRS Reports Download{' (every report again)' if args.full else ''} ===")
+    try:
+        listed = fetch_report_list(session)
+        if len(listed) < LIST_SHORT * len(held):
+            whole = False
+            log.warning(f"  the list has only {len(listed)} reports, we hold {len(held)}: it can't be the whole one")
+    except requests.exceptions.RequestException as e:
+        whole = False
+        log.warning(f"  the whole list couldn't be read ({type(e).__name__}: {e}); this time only what changed since {state['last_update']}")
+        listed = fetch_report_list(session, since=state["last_update"])
+    off = sorted(set(held).difference(listed)) if whole else []
+    if off:
+        log.info(f"  {len(off)} of ours aren't on the list any more: {', '.join(off[:20])}")
+    missing = [i for i in listed if i not in held]
+    again = [i for i in listed if i in held and (args.full or listed[i] > held[i])]
+    log.info(f"Already have {len(held)} reports; not here: {len(missing)}, {'to read again' if args.full else 'revised since our copy'}: {len(again)}")
     if args.dry_run:
-        for r in report_list[:20]:
-            log.info(f"  {r['id']}: {r['title'][:80]}")
-        log.info(f"Total: {len(report_list)} reports (dry run)")
-        return
+        sys.exit(0 if whole else 1)
 
-    # Check existing
-    existing = {f.stem for f in OUTPUT_DIR.glob("*.json")}
-    to_download = [r for r in report_list if r["id"] not in existing]
-    log.info(f"Already have {len(existing)} reports, {len(to_download)} new to download")
-
-    if args.limit:
-        to_download = to_download[:args.limit]
-
-    # Download details
+    # What we don't hold comes first, then the newest revisions, then the copies read longest ago
+    todo = missing + sorted(again, key=lambda i: listed[i], reverse=True)
+    due = set(todo)
+    rest = sorted(set(held).intersection(listed).difference(todo), key=lambda i: ((OUTPUT_DIR / f"{i}.json").stat().st_mtime, i))
+    todo += rest[:max(args.again, 0)]
+    most = args.limit or (len(todo) if args.full else MOST)
     downloaded = 0
     errors = 0
-    max_update = state["last_update"]
-
-    for i, report in enumerate(to_download):
-        rid = report["id"]
+    silent = 0  # reports in a row without an answer
+    end = time.monotonic() + args.minutes * 60
+    for rid in todo[:most]:
+        if time.monotonic() > end:
+            stopped = f"the {args.minutes} minutes are over"
+            break
         try:
             detail = download_report_detail(session, rid)
-            out_file = OUTPUT_DIR / f"{rid}.json"
-            out_file.write_text(json.dumps(detail, indent=2, ensure_ascii=False))
+            silent = 0
+            if (detail["updateDate"] or "") < held.get(rid, ""):
+                raise ValueError("the answer is older than our copy")
+            store_report(rid, detail)
             downloaded += 1
-
-            if report.get("updateDate", "") > max_update:
-                max_update = report["updateDate"]
-
+            due.discard(rid)
             if downloaded % 100 == 0:
-                log.info(f"  Progress: {downloaded}/{len(to_download)} downloaded, {errors} errors")
-                state["last_update"] = max_update
-                state["reports_downloaded"] = len(existing) + downloaded
-                save_state(state)
-
+                log.info(f"  Progress: {downloaded}/{len(todo[:most])} downloaded, {errors} errors")
         except requests.exceptions.HTTPError as e:
-            if e.response is not None and e.response.status_code == 404:
-                log.warning(f"  {rid}: 404 Not Found")
-            else:
-                log.error(f"  {rid}: HTTP error: {e}")
+            code = e.response.status_code if e.response is not None else None
+            log.error(f"  {rid}: HTTP {code or 'error'}")
             errors += 1
+            silent = 0 if code and code < 500 else silent + 1
         except Exception as e:
-            log.error(f"  {rid}: Error: {e}")
+            log.error(f"  {rid}: {type(e).__name__}: {e}")
             errors += 1
-
+            silent = silent + 1 if isinstance(e, requests.exceptions.RequestException) else 0
+        if silent >= SILENT:
+            stopped = f"no answer for {silent} reports in a row"
+            break
         time.sleep(REQUEST_DELAY)
+    if stopped:
+        log.warning(f"  stopped: {stopped}")
+    if due:
+        log.warning(f"  {len(due)} left; the next run asks for them again")
 
     # Final state
-    state["last_update"] = max_update
-    state["reports_downloaded"] = len(existing) + downloaded
+    total = len(list(OUTPUT_DIR.glob("*.json")))
+    if whole:
+        state["last_update"] = max(listed.values(), default=state["last_update"])
+    state["reports_downloaded"] = total
     save_state(state)
 
     log.info(f"=== Complete ===")
     log.info(f"Downloaded: {downloaded}")
     log.info(f"Errors: {errors}")
-    log.info(f"Total on disk: {len(existing) + downloaded}")
+    log.info(f"Total on disk: {total}")
+    if stopped or not whole:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

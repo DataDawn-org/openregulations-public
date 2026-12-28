@@ -564,7 +564,7 @@
 
     <div class="search-header">
         <h1>FARA Hearings Overlap</h1>
-        <p>Foreign agent registrants who testified at congressional hearings. Cross-references FARA registration records with hearing witness lists.</p>
+        <p>Organizations whose name stands both in the foreign-agent register and on a hearing’s witness list. Most of these hearings took place before or after the registration, so compare the dates.</p>
     </div>
 
     <div class="stats-bar" id="statsBar">
@@ -749,7 +749,7 @@
                     : (r.first_hearing ? esc(r.first_hearing) : '\u2014');
 
                 html += `
-                    <div class="result-card" onclick="openDetail(${r.registration_number})">
+                    <div class="result-card" onclick="openDetail(${Number(r.registration_number)})">
                         <div class="card-header">
                             <div class="card-title">${esc(r.registrant_name)}</div>
                             <div class="card-badges">
@@ -880,7 +880,7 @@
 
                 html += '<div class="section-title">Raw Data</div>';
                 html += '<div style="display:flex;flex-wrap:wrap;gap:0.75rem;margin-top:0.5rem">';
-                html += `<a class="cross-link" href="${API}/fara_hearing_overlap?registration_number=${r.registration_number}" target="_blank">View in Database &rarr;</a>`;
+                html += `<a class="cross-link" href="${API}/fara_hearing_overlap?registration_number=${esc(r.registration_number)}" target="_blank">View in Database &rarr;</a>`;
                 html += '</div>';
 
                 document.getElementById('detailContent').innerHTML = html;

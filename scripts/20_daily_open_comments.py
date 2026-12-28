@@ -724,11 +724,25 @@ def build_database(db_path, rows):
     """
     conn.executemany(sql, rows)
 
-    # Create stub dockets
+    # Create stub dockets. A docket's agency is the prefix of its ID before the first hyphen (EPA-HQ-OAR-2021-0317).
+    # An ID with no hyphen (the <AGENCY>_FRDOC_<n> dockets) takes the one agency its documents carry, and stays blank
+    # if they carry none or more than one (relay datadawn orange #30 item 3, B10: 24 of 820 open dockets had no agency
+    # on 2026-12-22; test openregs/scripts/selftest_20_stub_docket_agency.py).
     docket_ids = set(r["docket_id"] for r in rows if r["docket_id"])
+    doc_agencies = {}
+    for r in rows:
+        if r["docket_id"] and r["agency_id"]:
+            doc_agencies.setdefault(r["docket_id"], set()).add(r["agency_id"])
+
+    def _stub_agency(did):
+        if "-" in did:
+            return did.split("-")[0]
+        found = doc_agencies.get(did, set())
+        return next(iter(found)) if len(found) == 1 else None
+
     conn.executemany(
         "INSERT OR IGNORE INTO dockets (id, agency_id) VALUES (?, ?)",
-        [(did, did.split("-")[0] if "-" in did else None) for did in docket_ids]
+        [(did, _stub_agency(did)) for did in docket_ids]
     )
 
     # Indexes for the explore page queries

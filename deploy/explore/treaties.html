@@ -755,7 +755,7 @@
             for (const r of rows) {
                 const badge = forceBadge(r.in_force_date);
                 html += `
-                    <div class="result-card" onclick="openTreaty('${esc(r.id)}')">
+                    <div class="result-card" onclick="openTreaty('${jsAttr(r.id)}')">
                         <div class="card-header">
                             <div>
                                 ${r.topic ? '<span class="topic-badge">' + esc(r.topic) + '</span> ' : ''}
@@ -805,7 +805,7 @@
                 let html = `<div class="status"><span class="count">${rows.length}</span> topics</div>`;
                 for (const r of rows) {
                     html += `
-                        <div class="browse-card" onclick="filterByTopic('${sqlEsc(r.topic)}')">
+                        <div class="browse-card" onclick="filterByTopic('${jsAttr(r.topic)}')">
                             <div style="flex:1">
                                 <div class="browse-name">${esc(r.topic)}</div>
                                 <div class="browse-sub">
@@ -842,7 +842,7 @@
                 for (const r of rows) {
                     const badge = forceBadge(r.in_force_date);
                     html += `
-                        <div class="result-card" onclick="openTreaty('${esc(r.id)}')">
+                        <div class="result-card" onclick="openTreaty('${jsAttr(r.id)}')">
                             <div class="card-header">
                                 <div>
                                     ${r.topic ? '<span class="topic-badge">' + esc(r.topic) + '</span> ' : ''}
@@ -879,7 +879,7 @@
                 let html = `<div class="status"><span class="count">${rows.length}</span> congresses with treaties</div>`;
                 for (const r of rows) {
                     html += `
-                        <div class="browse-card" onclick="filterByCongress(${r.congress})">
+                        <div class="browse-card" onclick="filterByCongress(${Number(r.congress)})">
                             <div style="flex:1">
                                 <div class="browse-name">${ord(r.congress)} Congress</div>
                                 <div class="browse-sub">
@@ -916,7 +916,7 @@
                 for (const r of rows) {
                     const badge = forceBadge(r.in_force_date);
                     html += `
-                        <div class="result-card" onclick="openTreaty('${esc(r.id)}')">
+                        <div class="result-card" onclick="openTreaty('${jsAttr(r.id)}')">
                             <div class="card-header">
                                 <div>
                                     ${r.topic ? '<span class="topic-badge">' + esc(r.topic) + '</span> ' : ''}
@@ -1027,7 +1027,7 @@
                 html += '<div class="section-title">Links</div>';
                 html += '<div style="display:flex;flex-wrap:wrap;gap:1rem;margin-top:0.5rem">';
                 if (t.congress && t.number) {
-                    html += `<a href="https://www.congress.gov/treaty/${t.congress}th-congress/${t.number}" target="_blank" rel="noopener" class="doc-link">View on Congress.gov &rarr;</a>`;
+                    html += `<a href="https://www.congress.gov/treaty/${esc(t.congress)}th-congress/${esc(t.number)}" target="_blank" rel="noopener" class="doc-link">View on Congress.gov &rarr;</a>`;
                 }
                 html += `<a href="/openregs/treaties/${encodeURIComponent(t.id)}" target="_blank" class="doc-link">Raw Record &rarr;</a>`;
                 html += '</div>';

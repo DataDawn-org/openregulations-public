@@ -806,7 +806,6 @@
             font-size: 0.75rem;
             color: var(--text-muted);
             margin-top: 1rem;
-            opacity: 0.6;
         }
 
         /* Pagination */
@@ -1706,7 +1705,7 @@
                        MAX(fc.cycle) AS last_cycle
                 FROM fec_contributions fc
                 JOIN fec_candidate_crosswalk xw ON xw.fec_candidate_id = fc.cand_id
-                WHERE xw.bioguide_id = '${bid}'
+                WHERE xw.bioguide_id = '${bid}' AND fc.transaction_tp IN ('24K','24Z')
                 GROUP BY fc.cmte_id
                 ORDER BY total_amount DESC
                 LIMIT ${DETAIL_BATCH + 1} OFFSET ${offset}

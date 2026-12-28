@@ -13,7 +13,7 @@
         "@context": "https://schema.org",
         "@type": "WebAPI",
         "name": "OpenRegs API",
-        "description": "Federal regulatory data API powered by Datasette. Covers Federal Register documents, regulatory dockets, public comments, congressional members, stock trades, floor speeches, legislation, lobbying disclosures, federal spending, executive orders, and committee assignments. All data is U.S. government public domain.",
+        "description": "Federal regulatory data API powered by Datasette. Covers Federal Register documents, regulatory dockets, public comments, congressional members, stock trades, floor speeches, legislation, lobbying disclosures, federal spending, executive orders, and committee assignments. The records are public records; DataDawn claims no copyright in them.",
         "url": "https://regs.datadawn.org/openregs",
         "documentation": "https://regs.datadawn.org/explore/api.html",
         "provider": {
@@ -48,7 +48,7 @@
             {"name": "lobbying_lobbyists", "description": "Individual lobbyists with covered government positions", "foreignKeys": ["filing_uuid → lobbying_activities.filing_uuid"]},
             {"name": "lobbying_filings", "description": "Filing metadata with income_amount + expense_amount (filing-level, XOR-populated). For lobbying spending, filter to LD-2 quarterly: filing_type GLOB '[1234Q]*'", "key": "filing_uuid"},
             {"name": "lobbying_issue_codes", "description": "32 lobbying issue area codes", "key": "code"},
-            {"name": "spending_awards", "description": "Federal grants and contracts from ~20 civilian/regulatory agencies (excludes Dept. of Defense and indefinite-delivery vehicles), FY2017–present; values are awarded/obligated amounts, not outlays. PARTIAL COVERAGE — not a comprehensive federal-spending dataset; do not present aggregates as complete. (Contract displays were removed from DataDawn's curated hubs/explore views; the raw table remains queryable with this scope in mind.)"},
+            {"name": "spending_awards", "description": "Federal grants and contracts from 15 civilian/regulatory agencies (excludes Dept. of Defense and indefinite-delivery vehicles), FY2017–present; values are awarded/obligated amounts, not outlays. PARTIAL COVERAGE — not a comprehensive federal-spending dataset; do not present aggregates as complete. (Contract displays were removed from DataDawn's curated hubs/explore views; the raw table remains queryable with this scope in mind.)"},
             {"name": "presidential_documents", "description": "Executive Orders and Proclamations", "key": "document_number"},
             {"name": "fr_regs_crossref", "description": "Cross-references between Federal Register and Regulations.gov documents"},
             {"name": "member_stats", "description": "Pre-computed member activity counts (trades, speeches, bills)", "key": "bioguide_id"},
@@ -58,9 +58,9 @@
             {"name": "federal_register_fts", "source": "federal_register", "columns": "title, abstract, agency_names"},
             {"name": "dockets_fts", "source": "dockets", "columns": "title, agency_id"},
             {"name": "documents_fts", "source": "documents", "columns": "title"},
-            {"name": "comments_fts", "source": "comments", "columns": "title, submitter_name, organization"},
+            {"name": "comments_fts", "source": "comments", "columns": "title, agency_id, submitter_type, docket_id"},
             {"name": "crec_fts", "source": "congressional_record", "columns": "title, full_text"},
-            {"name": "cfr_fts", "source": "cfr_sections", "columns": "heading, content"}
+            {"name": "cfr_fts", "source": "cfr_sections", "columns": "section_number, section_heading, part_name, agency, full_text"}
         ]
     }
     </script>
@@ -460,7 +460,7 @@
 
     <div class="page-header">
         <h1>API documentation</h1>
-        <p>Full JSON API for developers and AI agents. Run any SQL query or use pre-built endpoints. All data is public domain and free to use.</p>
+        <p>Full JSON API for developers and AI agents. Run any SQL query or use pre-built endpoints. The records are public records, free to use within the limits in our terms.</p>
     </div>
 
     <div class="content">
@@ -501,10 +501,10 @@
             </div>
             <p>The <code>open_comments_active</code> view excludes withdrawn documents and perpetual/standing dockets (sentinel end dates like 2099/2100). The raw <code>documents</code> table is deliberately unfiltered — query it directly for the full population, perpetual shells included. <code>comment_end_datetime</code> is the full UTC close; the date-only <code>comment_end_date</code> is that value's UTC date, which reads one day after the official Eastern-time deadline date.</p>
 
-            <h3>Example: Top lobbying clients (LD-2 scope)</h3>
+            <h3>Example: Lobbying fees by client name, 2024</h3>
             <div class="code-block">
                 <button class="copy-btn" onclick="copyCode(this)">Copy</button>
-                <pre>curl "https://regs.datadawn.org/openregs.json?sql=SELECT+client_name,SUM(income_amount)+AS+total+FROM+lobbying_filings+WHERE+filing_type+GLOB+'[1234Q]*'+AND+income_amount+%3E+0+GROUP+BY+client_name+ORDER+BY+total+DESC+LIMIT+10&_shape=objects"</pre>
+                <pre>curl "https://regs.datadawn.org/openregs.json?sql=SELECT+client_name,SUM(income_amount)+AS+total+FROM+lobbying_filings+WHERE+filing_year=2024+AND+is_amendment=0+AND+client_name%3C%3Eregistrant_name+AND+income_amount+%3E+0+GROUP+BY+client_name+ORDER+BY+total+DESC+LIMIT+10&_shape=objects"</pre>
             </div>
         </div>
 
@@ -550,7 +550,7 @@
                     <tr><td>legislation</td><td>Bills and resolutions</td><td class="count" data-count="legislation" id="schLeg">—</td><td>bill_id, title, sponsor_bioguide_id, policy_area, cosponsor_count</td></tr>
                     <tr><td>legislation_cosponsors</td><td>Bill cosponsors</td><td class="count" data-count="legislation_cosponsors">—</td><td>bill_id, bioguide_id, is_original_cosponsor</td></tr>
                     <tr><td>legislation_subjects</td><td>Policy subjects tagged to bills</td><td class="count" data-count="legislation_subjects">—</td><td>bill_id, subject</td></tr>
-                    <tr><td>legislation_actions</td><td>Legislative action timeline</td><td class="count" data-count="legislation_actions">—</td><td>bill_id, action_date, text, action_type</td></tr>
+                    <tr><td>legislation_actions</td><td>Legislative action timeline</td><td class="count" data-count="legislation_actions">—</td><td>bill_id, action_date, action_text, action_type</td></tr>
                     <tr><td>committees</td><td>Congressional committees</td><td class="count" data-count="committees">—</td><td>committee_id, name, chamber, url</td></tr>
                     <tr><td>committee_memberships</td><td>Committee member assignments</td><td class="count" data-count="committee_memberships">—</td><td>bioguide_id, committee_id, title, rank</td></tr>
                 </tbody>
@@ -562,13 +562,13 @@
                 <tbody>
                     <tr><td>federal_register</td><td>FR documents (1994-present)</td><td class="count" data-count="federal_register" id="schFR">—</td><td>document_number, title, type, publication_date, agency_names, html_url</td></tr>
                     <tr><td>dockets</td><td>Regulatory dockets</td><td class="count" data-count="dockets" id="schDockets">—</td><td>id, agency_id, title, docket_type</td></tr>
-                    <tr><td>docket_summary</td><td>Pre-computed docket stats</td><td class="count" data-count="docket_summary">—</td><td>docket_id, comment_count, doc_count</td></tr>
+                    <tr><td>docket_stats</td><td>How many comments and documents we hold for each docket</td><td class="count" data-count="docket_stats">—</td><td>id, comment_count, document_count</td></tr>
                     <tr><td>documents</td><td>Regulatory documents within dockets</td><td class="count" data-count="documents" id="schDocs">—</td><td>id, docket_id, agency_id, title, document_type, posted_date, comment_end_date</td></tr>
-                    <tr><td>comments</td><td>Public comments on regulations</td><td class="count" data-count="comments" id="schComments">—</td><td>id, docket_id, agency_id, submitter_name, submitter_type, organization, posted_date</td></tr>
+                    <tr><td>comments</td><td>Public comments on regulations</td><td class="count" data-count="comments" id="schComments">—</td><td>id, docket_id, agency_id, submitter_name, submitter_type, posted_date</td></tr>
                     <tr><td>fr_regs_crossref</td><td>Links FR documents to Regulations.gov</td><td class="count" data-count="fr_regs_crossref">—</td><td>fr_document_number, regs_document_id</td></tr>
                     <tr><td>presidential_documents</td><td>Executive Orders &amp; Proclamations</td><td class="count" data-count="presidential_documents" id="schPresDoc">—</td><td>document_number, title, document_type, signing_date, executive_order_number</td></tr>
-                    <tr><td>spending_awards</td><td>Federal contracts &amp; grants &mdash; ~20 civilian/regulatory agencies, FY2017+, awarded value (not outlays); <strong>partial coverage, not comprehensive</strong></td><td class="count" data-count="spending_awards" id="schSpending">—</td><td>recipient_name, agency, sub_agency, award_amount, award_category, fiscal_year</td></tr>
-                    <tr><td>cfr_sections</td><td>Code of Federal Regulations</td><td class="count" data-count="cfr_sections">—</td><td>title_number, part_number, section_number, heading, content</td></tr>
+                    <tr><td>spending_awards</td><td>Federal contracts &amp; grants &mdash; 15 civilian/regulatory agencies, FY2017+, awarded value (not outlays); <strong>partial coverage, not comprehensive</strong></td><td class="count" data-count="spending_awards" id="schSpending">—</td><td>recipient_name, agency, sub_agency, award_amount, award_category, fiscal_year</td></tr>
+                    <tr><td>cfr_sections</td><td>Code of Federal Regulations</td><td class="count" data-count="cfr_sections">—</td><td>title_number, part_number, section_number, section_heading, full_text</td></tr>
                     <tr><td>agency_map</td><td>Maps agency codes across datasets</td><td class="count" data-count="agency_map">—</td><td>regs_code, fr_agency_name</td></tr>
                 </tbody>
             </table>
@@ -593,9 +593,9 @@
                     <tr><td>federal_register_fts</td><td>federal_register</td><td>title, abstract, agency_names</td></tr>
                     <tr><td>dockets_fts</td><td>dockets</td><td>title, agency_id</td></tr>
                     <tr><td>documents_fts</td><td>documents</td><td>title</td></tr>
-                    <tr><td>comments_fts</td><td>comments</td><td>title, submitter_name, organization</td></tr>
+                    <tr><td>comments_fts</td><td>comments</td><td>title, agency_id, submitter_type, docket_id</td></tr>
                     <tr><td>crec_fts</td><td>congressional_record</td><td>title, full_text</td></tr>
-                    <tr><td>cfr_fts</td><td>cfr_sections</td><td>heading, content</td></tr>
+                    <tr><td>cfr_fts</td><td>cfr_sections</td><td>section_number, section_heading, part_name, agency, full_text</td></tr>
                 </tbody>
             </table>
         </div>
@@ -851,7 +851,7 @@ Group by client_name for client view, registrant_name for firm view</pre>
                     <span class="qc-name">trades_by_ticker</span>
                     <button class="try-btn" onclick="tryQuery(this, 'trades_by_ticker', 'ticker=MSFT')">Try it</button>
                 </div>
-                <div class="qc-desc">All Congress members who traded a specific stock</div>
+                <div class="qc-desc">Trades in a specific stock by members of Congress (up to 1,000 rows)</div>
                 <div class="qc-params">Params: <span>ticker</span></div>
                 <div class="try-result"></div>
             </div>
@@ -886,7 +886,7 @@ Group by client_name for client view, registrant_name for firm view</pre>
 
             <div class="query-card">
                 <div class="qc-header"><span class="qc-name">executive_orders</span></div>
-                <div class="qc-desc">All Executive Orders (most recent first)</div>
+                <div class="qc-desc">The newest 1,000 Executive Orders (highest number first)</div>
                 <div class="qc-params">No params required</div>
             </div>
 
@@ -1008,13 +1008,13 @@ ORDER BY trades DESC LIMIT 20</pre>
             <h3>Entity search: find any organization across all datasets</h3>
             <div class="code-block">
                 <button class="copy-btn" onclick="copyCode(this)">Copy</button>
-                <pre>-- Lobbying spending (LD-2 quarterly activity scope; include LD-203 by removing the filing_type filter)
+                <pre>-- Reported lobbying fees (LD-2 quarterly reports, the form used since 2008; the half-yearly ones before it have filing types starting with M or Y)
 SELECT client_name, SUM(income_amount) AS total
 FROM lobbying_filings WHERE client_name LIKE '%Boeing%'
   AND filing_type GLOB '[1234Q]*' AND income_amount > 0
 GROUP BY client_name;
 
--- Federal contracts (SCOPE: ~20 civilian/regulatory agencies, FY2017+, awarded value not outlays;
+-- Federal contracts (SCOPE: 15 civilian/regulatory agencies, FY2017+, awarded value not outlays;
 -- partial coverage — treat as a sample, not a complete contract record for any recipient)
 SELECT recipient_name, SUM(award_amount) AS total, COUNT(*) AS awards
 FROM spending_awards WHERE recipient_name LIKE '%Boeing%'
@@ -1074,7 +1074,7 @@ ORDER BY la.filing_year DESC</pre>
                 <li style="padding:0.3rem 0;color:var(--text-secondary);font-weight:300;">&#8226; Use <code>LIMIT</code> to cap results when exploring</li>
                 <li style="padding:0.3rem 0;color:var(--text-secondary);font-weight:300;">&#8226; Prefer canned queries for common operations (they're parameterized and optimized)</li>
                 <li style="padding:0.3rem 0;color:var(--text-secondary);font-weight:300;">&#8226; Attribute DataDawn if sharing results publicly (appreciated, not required)</li>
-                <li style="padding:0.3rem 0;color:var(--text-secondary);font-weight:300;">&#8226; All data is U.S. government public domain — no copyright restrictions</li>
+                <li style="padding:0.3rem 0;color:var(--text-secondary);font-weight:300;">&#8226; Public records: DataDawn claims no copyright in them, but some were written by private parties, and federal law limits some uses (<a href="https://datadawn.org/terms#licensing">see our terms</a>)</li>
             </ul>
 
             <h3>Rate Limits</h3>
@@ -1084,7 +1084,7 @@ ORDER BY la.filing_year DESC</pre>
             <p>This page includes structured <code>application/ld+json</code> metadata with complete table schemas, foreign keys, and FTS index descriptions. Row counts are filled in by this page's script when it loads; without scripts, count with the SQL API (SELECT COUNT(*) FROM &lt;table&gt;). Recommended approach:</p>
             <ul style="list-style:none;margin:0.75rem 0;">
                 <li style="padding:0.3rem 0;color:var(--text-secondary);font-weight:300;">&#8226; Start with canned queries (pre-built endpoints) before writing raw SQL</li>
-                <li style="padding:0.3rem 0;color:var(--text-secondary);font-weight:300;">&#8226; Use <code>member_stats</code> and <code>docket_summary</code> tables for counts instead of COUNT(*) subqueries</li>
+                <li style="padding:0.3rem 0;color:var(--text-secondary);font-weight:300;">&#8226; Use <code>member_stats</code> and <code>docket_stats</code> tables for counts instead of COUNT(*) subqueries</li>
                 <li style="padding:0.3rem 0;color:var(--text-secondary);font-weight:300;">&#8226; Use FTS tables for keyword search (much faster than LIKE '%...%')</li>
                 <li style="padding:0.3rem 0;color:var(--text-secondary);font-weight:300;">&#8226; Join across datasets via <code>bioguide_id</code> (members), <code>docket_id</code> (regulations), <code>filing_uuid</code> (lobbying)</li>
                 <li style="padding:0.3rem 0;color:var(--text-secondary);font-weight:300;">&#8226; Always use <code>&_shape=objects</code> for structured JSON output</li>
@@ -1158,7 +1158,8 @@ ORDER BY la.filing_year DESC</pre>
                 btn.textContent = 'Hide';
 
             } catch (err) {
-                resultDiv.innerHTML = `<p style="color:var(--dawn-rose);font-size:0.85rem;">${esc(err.message)}</p>`;
+                console.warn('query failed:', err.message);   // the server's error can hold the SQL: never on the page
+                resultDiv.innerHTML = '<p style="color:var(--dawn-rose);font-size:0.85rem;">These results could not load right now — try again in a moment.</p>';
                 resultDiv.classList.add('visible');
                 btn.textContent = 'Hide';
             }

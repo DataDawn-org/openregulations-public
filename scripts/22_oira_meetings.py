@@ -26,6 +26,8 @@ Usage:
 """
 
 import argparse
+import calendar
+import html as _html
 import json
 import logging
 import re
@@ -33,7 +35,7 @@ import signal
 import sys
 import time
 import xml.etree.ElementTree as ET
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 import requests
@@ -77,6 +79,7 @@ REVIEW_SPECIAL_FILES = [
     "EO_RULE_COMPLETED_YTD.xml",
 ]
 REVIEW_FIRST_YEAR = 1981
+REVIEW_YTD_JSON = "EO_RULE_COMPLETED_YTD.json"
 
 
 def _review_years():
@@ -206,6 +209,97 @@ def download_review_xml(session, xml_filename):
     return reviews
 
 
+def _review_file(year):
+    """The file of a year's own completed-reviews XML."""
+    return REVIEWS_DIR / f"EO_RULE_COMPLETED_{year}.json"
+
+
+def _kept_file(year):
+    """A closed year's reviews saved from the year-to-date file, used until the year's own file has come."""
+    return REVIEWS_DIR / f"EO_RULE_COMPLETED_{year}_KEPT.json"
+
+
+def _reviews_in(path):
+    return json.loads(path.read_text()) if path.exists() else []
+
+
+def _by_closed_year(reviews):
+    """{year: its reviews} for the years before this one, by the day the review was completed."""
+    years = {}
+    for r in reviews:
+        y = (r.get("DATE_COMPLETED") or "")[:4]
+        if y.isdigit() and int(y) < date.today().year:
+            years.setdefault(y, []).append(r)
+    return years
+
+
+def _held(year):
+    """How many of a closed year's reviews we have outside its own file: in the kept file or the year-to-date file."""
+    ytd = _by_closed_year(_reviews_in(REVIEWS_DIR / REVIEW_YTD_JSON))
+    return max(len(_reviews_in(_kept_file(year))), len(ytd.get(year, [])))
+
+
+def _is_whole(year, reviews):
+    """Whether `reviews`, from a year's own file, can stand for the year: at least 99 for every 100 we have already.
+
+    A file that came short would hide the reviews we have, and a closed year's file on disk isn't asked for again
+    (selftest_22_oira_refetch.py R11-R15). One in 100 leaves room for a review withdrawn or put right.
+    """
+    return 100 * len(_by_closed_year(reviews).get(year, [])) >= 99 * _held(year)
+
+
+def _own_reviews(year):
+    """The reviews of a year's own file, or none while it hasn't come or is short."""
+    reviews = _reviews_in(_review_file(year))
+    return reviews if _is_whole(year, reviews) else []
+
+
+def keep_closed_years(new):
+    """Before the year-to-date file is replaced by `new`: save every closed year's reviews that would go with it.
+
+    A year's reviews sit only in the year-to-date file until reginfo publishes that year's own file. The first run
+    after New Year replaced the file, so the closed year's reviews (911 of 2026's on 2026-12-16) would have left the
+    database until then (relay datadawn blue #2 item 3; selftest_22_oira_refetch.py R1-R16).
+    """
+    def key(r):
+        return tuple(r.get(k) for k in ("RIN", "AGENCY_CODE", "STAGE", "DATE_RECEIVED", "DATE_COMPLETED"))
+
+    old_years, new_years = _by_closed_year(_reviews_in(REVIEWS_DIR / REVIEW_YTD_JSON)), _by_closed_year(new)
+    for y in sorted(set(old_years) | set(new_years)):
+        if _own_reviews(y):
+            continue  # the year's own file has come
+        kept, merged = _reviews_in(_kept_file(y)), []
+        if not kept and len(new_years.get(y, [])) >= len(old_years.get(y, [])):
+            continue  # the new file still holds them all
+        for reviews in (new_years.get(y, []), old_years.get(y, []), kept):  # the newest copy of a review counts
+            have = {key(r) for r in merged}
+            merged += [r for r in reviews if key(r) not in have]
+        if merged != kept:
+            tmp = _kept_file(y).with_name(_kept_file(y).name + ".tmp")
+            tmp.write_text(json.dumps(merged, indent=2))
+            tmp.replace(_kept_file(y))
+            log.info(f"  [KEPT] {len(merged)} reviews completed in {y}, until EO_RULE_COMPLETED_{y}.xml comes")
+
+
+def reviews_to_load():
+    """(file, its reviews) for the database. A closed year's reviews come from one file only: the year's own, or else
+    the kept one, or else the year-to-date file."""
+    for f in sorted(REVIEWS_DIR.glob("*.json")):
+        reviews = json.loads(f.read_text())
+        if f.name.endswith("_KEPT.json"):
+            own = _own_reviews(f.name[len("EO_RULE_COMPLETED_"):-len("_KEPT.json")])
+            if own:
+                log.info(f"  [SKIP] {f.name}: the year's own file has come ({len(own)} reviews, {len(reviews)} kept)")
+                continue
+        elif f.name == REVIEW_YTD_JSON:
+            elsewhere = {y for y in _by_closed_year(reviews) if _own_reviews(y) or _kept_file(y).exists()}
+            reviews = [r for r in reviews if (r.get("DATE_COMPLETED") or "")[:4] not in elsewhere]
+        elif not _is_whole(f.stem[-4:], reviews):
+            log.warning(f"  [SHORT] {f.name}: left out, {len(reviews)} reviews where we have {_held(f.stem[-4:])}")
+            continue
+        yield f, reviews
+
+
 def fetch_reviews(session, state):
     """Phase 1: Download all EO 12866 review XMLs (1981-present).
 
@@ -232,7 +326,8 @@ def fetch_reviews(session, state):
             break
 
         out_file = REVIEWS_DIR / f"{xml_file.replace('.xml', '.json')}"
-        if out_file.exists() and xml_file not in always_refresh:
+        year = out_file.stem[-4:]  # "_YTD" and "VIEW" for the special files, which hold no closed year to compare
+        if out_file.exists() and xml_file not in always_refresh and _is_whole(year, _reviews_in(out_file)):
             existing = json.loads(out_file.read_text())
             total_reviews += len(existing)
             log.info(f"  [SKIP] {xml_file}: {len(existing)} reviews on disk")
@@ -241,7 +336,13 @@ def fetch_reviews(session, state):
         action = "Refreshing" if out_file.exists() else "Downloading"
         log.info(f"  {action} {xml_file}...")
         reviews = download_review_xml(session, xml_file)
-        if reviews:
+        if reviews and not _is_whole(year, reviews):
+            total_reviews += _held(year)
+            log.warning(f"  [SHORT] {xml_file}: {len(reviews)} reviews where we have {_held(year)}: "
+                        "not taken, asked for again next run")
+        elif reviews:
+            if out_file.name == REVIEW_YTD_JSON:
+                keep_closed_years(reviews)
             out_file.write_text(json.dumps(reviews, indent=2))
             total_reviews += len(reviews)
             log.info(f"  [OK] {xml_file}: {len(reviews)} reviews")
@@ -382,12 +483,6 @@ def scrape_meeting_search(session, state):
     csrf_failures_in_row = 0
     csrf_just_refreshed = True  # initial token from line 306 is fresh
 
-    # Month end days (handle Feb simply — 28 is fine, server accepts it)
-    month_ends = {
-        1: 31, 2: 28, 3: 31, 4: 30, 5: 31, 6: 30,
-        7: 31, 8: 31, 9: 30, 10: 31, 11: 30, 12: 31,
-    }
-
     # Rolling refresh window (current + 2 prior months) is always re-scraped —
     # the current month accumulates meetings continuously, and meetings land in
     # recently-closed months after the fact (scheduled ahead, posted late, or
@@ -416,6 +511,8 @@ def scrape_meeting_search(session, state):
     # The pointer can stop at a month before the window if a run ends early; the next run starts at 2014-04 either way.
     if (start_year, start_month) > SEARCH_FILL_FROM:
         start_year, start_month = SEARCH_FILL_FROM
+
+    ask_missed_leap_days(session, csrf_token, (win_year, win_month))
 
     for year in range(start_year, current_year + 1):
         if _shutdown:
@@ -458,7 +555,7 @@ def scrape_meeting_search(session, state):
                     continue
 
             start_date = f"{month:02d}/01/{year}"
-            end_date = f"{month:02d}/{month_ends[month]}/{year}"
+            end_date = f"{month:02d}/{calendar.monthrange(year, month)[1]}/{year}"
 
             log.info(f"  Searching {year}-{month:02d} ({start_date} - {end_date})...")
 
@@ -511,6 +608,26 @@ def scrape_meeting_search(session, state):
     save_state(state)
     log.info(f"  Total scraped meetings: {total_meetings:,}")
     return total_meetings
+
+
+def ask_missed_leap_days(session, csrf_token, window):
+    """Ask once for each 29 February before the refresh window. Every February was searched to the 28th until 2026-12, so the meetings of
+    2016-02-29, 2020-02-29 and 2024-02-29 were never fetched; the bulk file for 2024 holds twelve of them. The answer has a file of its own,
+    read with the months' files. A refused or failed search writes nothing, so the next run asks again (selftest_22_oira_facts.py L1-L6)."""
+    for year in range(SEARCH_FILL_FROM[0], window[0] + 1):
+        kept, out_file = MEETINGS_DIR / f"search_{year}_02.json", MEETINGS_DIR / f"search_{year}_02_29.json"
+        if _shutdown or not calendar.isleap(year) or (year, 2) >= window or out_file.exists() or not kept.exists():
+            continue
+        day = f"02/29/{year}"
+        if any((m.get("meeting_date") or "").startswith(day) for m in json.loads(kept.read_text())):
+            continue
+        meetings = scrape_date_range(session, csrf_token, day, day)
+        if meetings is None:
+            log.warning(f"  {year}-02-29: search refused or failed; nothing written (will retry)")
+        else:
+            out_file.write_text(json.dumps(meetings, indent=2))
+            log.info(f"  {year}-02-29: {len(meetings)} meetings")
+        time.sleep(REQUEST_DELAY)
 
 
 SEARCH_PAGE_SIZE = 10  # meetings on one page of reginfo's meeting search
@@ -926,6 +1043,96 @@ def fetch_attendees(session, state):
     return fetched
 
 
+# ── The government flag, and second copies ───────────────────────────────────
+
+# Names reviewed against the attendee lists of 2026-12-22 (12,268 different texts). is_government is 1 for these and blank (not known) for the
+# rest, never 0. Left out because here they are someone else: ACE (American Council on Education), RMA (Rubber Manufacturers Association),
+# NEA (National Education Association). GOV_NOT: whole texts a rule below would take for ours.
+GOV_NOT = {"state department (dominican republic)"}
+GOV_SHORT = set("""
+eop omb oira ofpp offm nec cea ostp ceq dpc nsc cpo ipec ondcp ustr ovp who whco whc whgc wh oncd usds
+epa oar olem oecc ow ocspp
+dol osha msha ebsa whd ofccp eta vets olms
+hhs fda cms cciio cmmi cdc nih hrsa samhsa acf acl ahrq ihs onc aspe aspr
+doi fws usfws blm nps bsee boem bia bie osmre onrr usgs reclamation usbr
+dot faa nhtsa phmsa fmcsa fra fta fhwa marad nhtsa
+usda aphis ams fsis fns nrcs fsa usfs obpa ers
+doc noaa nmfs uspto nist ntia bis census
+doe eere ferc nnsa
+dhs uscis cbp fema tsa uscg cisa
+doj dea atf bop eoir fbi
+ed doed ust irs ttb occ fincen treas
+dod usace dars
+va hud ssa sba gsa opm nasa nrc eeoc nlrb pbgc cfpb ftc fcc sec fdic cpsc achp usaid usps far nara cncs imls nsf ncua mspb ofac
+""".split())
+GOV_WORDS = {"education", "treasury", "commerce", "interior", "labor", "state", "justice", "army", "navy", "air force", "agriculture", "defense", "advocacy"}
+GOV_FULL = {"council on environmental quality", "council of economic advisers", "council of economic advisors", "domestic policy council", "national economic council",
+            "national security council", "office of management and budget", "office of information and regulatory affairs", "office of science and technology policy",
+            "executive office of the president", "white house", "white house counsel", "white house counsels office", "white house office", "climate policy office",
+            "environmental protection agency", "food and drug administration", "centers for medicare and medicaid services", "small business administration",
+            "sba office of advocacy", "office of advocacy", "office of personnel management", "general services administration", "social security administration",
+            "federal aviation administration", "fish and wildlife service", "national park service", "bureau of land management", "army corps of engineers",
+            "internal revenue service", "patent and trademark office", "trade representative", "nuclear regulatory commission", "coast guard", "forest service",
+            "national oceanic and atmospheric administration", "occupational safety and health administration", "customs and border protection",
+            "citizenship and immigration services", "bureau of reclamation", "office of the comptroller of the currency", "wh domestic policy council",
+            "small business administration office of advocacy", "education department", "dept of ed", "omboira", "oira omb", "advisory council on historic preservation", "office of national drug control policy"}
+GOV_DEPT = re.compile(r"(?:department|dept) of (?:the )?(?:agriculture|commerce|defense|education|energy|health and human services|homeland security|"
+                      r"housing and urban development|interior|justice|labor|state|transportation|treasury|veterans affairs)|treasury (?:department|dept)|state (?:department|dept)")
+GOV_UNIT = set("office oira hd rmo eiml ogc branch division region advocacy health labor ag agriculture education housing headquarters hq interior environment treasury ofpp".split())
+
+
+def is_government(org):
+    """1 when the organization, or what comes before its first separator, is a reviewed government name as a whole; else None: not known, never no."""
+    t = re.sub(r"\s+", " ", re.sub(r"[.'’]", "", _html.unescape(org or ""))).strip().lower().replace(" & ", " and ")
+    first = re.split(r"\s*[/|\\,;:(]\s*|\s[-–—]\s", t)[0].strip()
+    first = re.sub(r"^(?:the )?(?:us|united states) (?=\w)", "", first)
+    if t in GOV_NOT:
+        return None
+    if first in GOV_SHORT or first in GOV_WORDS or first in GOV_FULL or GOV_DEPT.fullmatch(first):
+        return 1
+    part = re.split(r"[-–—]", first)[0]
+    if part != first and part in GOV_SHORT:   # DOL-EBSA, OMB-HD
+        return 1
+    words = first.split(" ")
+    return 1 if len(words) > 1 and words[0] in GOV_SHORT and words[1] in GOV_UNIT else None
+
+
+def _plain(text):
+    return re.sub(r"[^a-z0-9]+", "", _html.unescape(text or "").lower())
+
+
+def _day(text):
+    """The day of '27-JUN-24' (the bulk file) or '06/27/2024 11:30 AM' (the search list); the text itself when it is neither."""
+    for form, part in (("%d-%b-%y", text or ""), ("%m/%d/%Y", (text or "")[:10])):
+        try:
+            return datetime.strptime(part, form).date().isoformat()
+        except ValueError:
+            pass
+    return text or ""
+
+
+def fold_copies(conn):
+    """A bulk file without meeting IDs (the first half of 2024) gives its rows IDs of our own, 'gen_…': second copies of meetings the search list has
+    under their real IDs. One goes only where a real meeting's row carries every one of its facts, one for one; any other copy stays
+    (selftest_22_oira_facts.py C1-C11)."""
+    facts = "SELECT meeting_id, rin, meeting_date, title, rule_stage, meeting_type, agency_acronym, requestor_org, requestor_name, type_cd FROM oira_meetings"
+    key = lambda r: (r[1], _day(r[2])) + tuple(_plain(x) for x in r[3:9])
+    real, gone, kept = {}, [], 0
+    for r in conn.execute(facts + " WHERE meeting_id NOT LIKE 'gen\\_%' ESCAPE '\\' ORDER BY meeting_id"):
+        real.setdefault(key(r), []).append(r[0])
+    with_people = {r[0] for r in conn.execute("SELECT DISTINCT meeting_id FROM oira_meeting_attendees")}
+    for r in conn.execute(facts + " WHERE meeting_id LIKE 'gen\\_%' ESCAPE '\\' ORDER BY meeting_id").fetchall():
+        if real.get(key(r)) and r[0] not in with_people:
+            gone.append((r[9] or "", real[key(r)].pop(0), r[0]))
+        else:
+            kept += 1
+    conn.executemany("UPDATE oira_meetings SET type_cd = COALESCE(NULLIF(type_cd, ''), ?) WHERE meeting_id = ?", [g[:2] for g in gone])
+    conn.executemany("DELETE FROM oira_meetings WHERE meeting_id = ?", [(g[2],) for g in gone])
+    conn.commit()
+    log.info(f"  Second copies: {len(gone):,} dropped, each with a real meeting carrying all its facts; {kept:,} stay")
+    return len(gone), kept
+
+
 # ── Build OIRA Database ──────────────────────────────────────────────────────
 
 def build_oira_db():
@@ -1008,8 +1215,7 @@ def build_oira_db():
 
     # Load reviews
     review_count = 0
-    for f in sorted(REVIEWS_DIR.glob("*.json")):
-        reviews = json.loads(f.read_text())
+    for f, reviews in reviews_to_load():
         for r in reviews:
             conn.execute("""
                 INSERT INTO oira_reviews
@@ -1052,10 +1258,10 @@ def build_oira_db():
                  type_cd, source)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
-                mid, m.get("RIN"), m.get("TITLE"),
+                mid, m.get("RIN"), _html.unescape(m.get("TITLE") or ""),
                 m.get("AGENCYSUBAGENCYACRONYM"), m.get("RULE_STAGE_DESC"),
-                m.get("MEETINGDATETIME"), m.get("REQUESTOR"),
-                m.get("REQUESTOR_NAME"), m.get("MEETING_TYPE"),
+                m.get("MEETINGDATETIME"), _html.unescape(m.get("REQUESTOR") or ""),
+                _html.unescape(m.get("REQUESTOR_NAME") or ""), m.get("MEETING_TYPE"),
                 m.get("TYPE_CD"), "xml",
             ))
             meeting_count += 1
@@ -1099,8 +1305,6 @@ def build_oira_db():
 
     # Load attendees
     attendee_count = 0
-    gov_keywords = {"eop", "oira", "omb", "white house", "nec", "ostp", "cea",
-                    "domestic policy", "national security"}
     for f in sorted(ATTENDEES_DIR.glob("*.json")):
         detail = json.loads(f.read_text())
         if detail.get("error"):
@@ -1116,26 +1320,29 @@ def build_oira_db():
                 WHERE meeting_id = ?
             """, (detail["rule_title"], mid))
 
+        # Who asked: the search list has no such column, the meeting's page does. The bulk file's own value stays: it is the asker's organization,
+        # where the page can name the one the asker came for (93 of the 358 meetings with both, 2026-12-22).
+        conn.execute("""
+            UPDATE oira_meetings SET requestor_org = COALESCE(NULLIF(requestor_org, ''), ?),
+                                     requestor_name = COALESCE(NULLIF(requestor_name, ''), ?)
+            WHERE meeting_id = ?
+        """, (detail.get("requestor_org") or "", detail.get("requestor_name") or "", mid))
+
         for att in detail.get("attendees", []):
             name = att.get("name", "")
             org = att.get("organization", att.get("affiliation", ""))
             participation = att.get("participation", att.get("participation type", ""))
 
-            # Detect government attendees
-            is_gov = 0
-            org_lower = org.lower() if org else ""
-            if any(kw in org_lower for kw in gov_keywords):
-                is_gov = 1
-
             conn.execute("""
                 INSERT INTO oira_meeting_attendees
                 (meeting_id, attendee_name, attendee_org, participation_type, is_government)
                 VALUES (?, ?, ?, ?, ?)
-            """, (mid, name, org, participation, is_gov))
+            """, (mid, name, org, participation, is_government(org)))
             attendee_count += 1
 
     conn.commit()
     log.info(f"  Attendees: {attendee_count:,}")
+    fold_copies(conn)
 
     # Summary
     for table in ["oira_reviews", "oira_meetings", "oira_meeting_attendees"]:

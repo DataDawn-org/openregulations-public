@@ -612,7 +612,7 @@
                     : '<span class="badge badge-terminated">TERMINATED</span>';
                 const loc = [r.city, r.state].filter(Boolean).join(', ');
                 html += `
-                    <div class="result-card" onclick="openRegistrant('${esc(r.registration_number)}')">
+                    <div class="result-card" onclick="openRegistrant('${jsAttr(r.registration_number)}')">
                         <div class="result-name">${badge} ${esc(r.name || r.business_name)}</div>
                         <div class="result-meta">${loc ? esc(loc) + ' &middot; ' : ''}Registered ${esc(r.registration_date) || 'unknown'}</div>
                         <div class="result-stats">
@@ -647,7 +647,7 @@
             let html = `<div class="status">${rows.length} countr${rows.length !== 1 ? 'ies' : 'y'} found</div>`;
             for (const r of rows) {
                 html += `
-                    <div class="result-card" onclick="openCountry('${esc(r.country)}')">
+                    <div class="result-card" onclick="openCountry('${jsAttr(r.country)}')">
                         <div class="result-name"><span class="badge badge-country">${esc(r.country)}</span></div>
                         <div class="result-stats">
                             <span>${r.registrant_count}</span> registrant${r.registrant_count !== 1 ? 's' : ''} &middot;
@@ -686,7 +686,7 @@
                     : '<span class="badge badge-terminated">TERMINATED</span>';
                 const loc = [r.city, r.state].filter(Boolean).join(', ');
                 html += `
-                    <div class="result-card" onclick="openRegistrant('${esc(r.registration_number)}')">
+                    <div class="result-card" onclick="openRegistrant('${jsAttr(r.registration_number)}')">
                         <div class="result-name">${badge} ${esc(r.first_name)} ${esc(r.last_name)}</div>
                         <div class="result-meta">Agent for ${esc(r.registrant_name)}${loc ? ' &middot; ' + esc(loc) : ''}</div>
                         <div class="result-stats">
@@ -766,7 +766,7 @@
                 for (const r of rows) {
                     const active = !r.fp_termination_date;
                     const badge = active ? '<span class="badge badge-active">Active</span>' : '<span class="badge badge-terminated">Term.</span>';
-                    html += `<tr style="cursor:pointer" onclick="openRegistrant('${esc(r.registration_number)}')">
+                    html += `<tr style="cursor:pointer" onclick="openRegistrant('${jsAttr(r.registration_number)}')">
                         <td>${badge}</td>
                         <td>${esc(r.foreign_principal)}</td>
                         <td>${esc(r.registrant_name)}</td>
@@ -803,6 +803,25 @@
             }
         }
 
+        // A person registered under their own name: the street and ZIP code stay off the page; a firm's address shows in full (maintainer's 424, decisions_log §1185).
+        // FARA's table doesn't say which is which, so the name decides. A name with no firm word counts as a person's, so an unclear one loses its street.
+        // The two lists are the names that rule gets wrong, read by eye 2026-12-24. Test: openregs/deploy/test_fara_people.js
+        const FIRM_WORD = /[&+\/\d@]|\b(inc|incorporated|lllp|ltd|limited|corp\w*|co|company|companies|gmbh|pllc|plc|l\.?l\.?c|l\.?l\.?p|l\.?p|l\.c|p\.?c|p\.?a|s\.?a|s\.?c|c\.a|b\.v|n\.v|nfp|and|of|for|the|associat\w*|partners\w*|partnership|group|grupo|consult\w*|communications?|communikaters|strateg\w*|relations|affairs|advertising|marketing|advisors?|advisory|advocacy|solutions?|management|holdings?|ventures|enterprises?|industr\w*|services?|systems?|technolog\w*|analytics|concepts|resources|surveys|trading|products|law (?:firm|offices?|group)|attorneys?|chartered|charterd|office|bureau|agency|authority|commission\w*|committee|council|cent(?:er|re|ro)|chamber|board|tourist|tourism|travel|airlines?|airways|railroads|jetro|government\w*|embassy|mission|ministry|delegation|representa\w*|republic\w*|national|nacional\w*|nationale|congress|party|partido|partito|movement|movimiento|front|federation|league|coalition|alliance|foundation|institute?|instituto|society|university|estudiantil|organi[sz]ation|fund|trust|syndicate|news|newsreel|daily|radio|broadcast\w*|television|media|productions?|films?|information|promotion|development|international|worldwide|global|investment\w*|financial|securities|capital|friends)\b/i;
+        const FIRM_NAMES = new Set(`Mira Estados Unidos|Spiral Hub|Yayasan Berbakti Semangat Indonesia|Invest India|PTI CHICAGO CHAPTER|Capitol Integration|DDB Canada|Resolute - DC|Sing Tao US|PTI SCAD NA|Invest El Salvador|Seven Letter|Bowen McDonald Peard|Federacion De Alcades Pedaneo|Hutton-Transcon Joint Venture|Mediastrategia srl|McGinnis Lochridge|Freeman Mathis Decisions|Ippan Shadan Hojin Nippon Keizai Dantai Rengokai (KEIDANREN)|Vanguard Africa|Movimento de Uniao Nacional (M.U.N) Angola|Kindel Gagan|Brand South Africa|Build South Africa|Elmendorf Ryan|AE Agritrade|MDC Zimbabwe|Fogarty Klein Monroe|Team Eagle|Coudert Brothers|O'Brien Calio|Parti Lumumbiste Unifie (PALU)|Coordinadora de Organizaciones Empresariales de Comercio Exterior (COECE)|Renaiscencia do Movimento Nacional Democratico (RMNDA)|PROTECT (Prudent Residents Opposed Elec. Cable Transmission)|Merkley Newman Harty|Coordinadora de Organizaciones Empresariales de Comercio Ext|Destination New South Wales|Price Waterhouse|Transworld Insurance Brokers|Davis Wright Tremaine|Invest Northern Ireland|Instituto Latinoamericano del Fierro y el Acero|Dykema Gossett|Dewey Ballantine|Perkins Coie|Bryan Cave|Frente Nacional de Libertacao de Angola|Inuit Circumpolar Conference (ICC)|One NorthEast|A.M.K. Berlin|Jones Day|Free Ugandas|Aeroport de Paris|Far East Express|Camara Oficial Espanola de Comercio|Air Rhodesia|Frente de Libertacao de Mocambique (FRELIMO)|Alianza Patriotica Nicaraguense|Consejo de Liberacion Interno en Armas (C.L.I.A.)|Compagnie des Bauxites de Guinea|IDA Ireland|Segundo Frente Nacional Del Escambray|Frente Civico Mexicano de Afirmacion Revolucionaria|Sterling Movies|Prensa Latina|Unidad Revolucionaria|Frente Revolucionario Democratico|Comite de Ayuda Pro Liberacion de Nicaragua|Comite Pro-Liberacion Nicaraguense en Nueva York|Organizacion de Cubanos Anti-Comunistas de Nueva York|Simmons Gateway Tours|Comite Ortodox de Nueva York|Junta de Liberacion Cubana|German Federal Railroad|Confederacion General de Trabajadores de P. Rico-Autentica|Primer Liceo Autentico De Nueva York|Free China Political Organizations|France Actuelle|Russky Kustar|Scandinavian Railways|Innovation Norway|Instituto Argentino de Promocion del Intercambio|Junta Nacional De Turismo De Panama E Informacion|Syndicat Des Marins De France|Junta de Cultura Espanola|Korean Independence|Comite Municipal Sinarquista|Norwegian Seamens' Assocation|Comite Regional Sinarquista en Los Angeles|Comite France Amerique|Compagnie Generale Transatlantique (French Line)|Partio Reformista, Filial de Puerto Rico|C.V.G. Siderurgica del Orinoco, C.A. - Oficina de Pittsburgh|USRCA (United States Rwandan Community Abroad)|Gaya United|PTI USA|Ketchum Washington|Public I|World Trade Link|Ethiopian Democratic Union|Market Opinion Research|Piero Ottinetti Design|U.S. Branch Plaid Cymru|FCB New York|British Columbia House|Comite Central de la Union Patriotica Dominicana|Swedish Seamens' Union|Dutch Central Transport Workers' Union`.split('|'));
+        const PERSON_NAMES = new Set(`Marty, Ernest C. & Judith L.|Denebeim, James Evert & Bruce K.|Rosen, David & Eva|Donald S. Dawson & James W. Riddell|Richard C. O'Hare & James H. Rowe, Jr.|Franklin D. Roosevelt, Jr. & Charles Patrick Clark|John Lord O'Brian & John G. Laylin|John G. Laylin & Edward B. Burling|Keene, David A. d/b/a Keene Consulting|Haley, Maria Luisa M. (MH International)|Chadwick, Kirsten A./Fierce, Isakowitz, & Blalock|H.R.H. - The Ghengis Kubla Khiabar Khan`.split('|'));
+        function isPerson(name) {
+            const n = String(name || '').replace(/\s+/g, ' ').trim();
+            if (PERSON_NAMES.has(n)) return true;
+            if (FIRM_NAMES.has(n) || (n && !n.includes(' '))) return false;
+            return !FIRM_WORD.test(n) || /^[\w'’-]+, ([A-Z]\. ?){2}$/.test(n);          // "Surname, P.A." can be initials
+        }
+        function addressItem(r) {
+            const place = [r.city, r.state].filter(Boolean).join(', ');
+            const item = (value, note) => `<div class="detail-item" style="grid-column: span 2"><div class="label">Address</div><div class="value">${value}</div>${note}</div>`;
+            if (isPerson(r.name || r.business_name)) return r.address_1 || r.address_2 || place || r.zip ? item(esc(place) || 'Not shown', '<div class="label" style="margin-top:0.3rem;text-transform:none;letter-spacing:normal">This page leaves out the street address and ZIP code of people registered under their own names.</div>') : '';
+            return r.address_1 ? item(`${esc(r.address_1)}${r.address_2 ? ', ' + esc(r.address_2) : ''}, ${esc(r.city)}, ${esc(r.state)} ${esc(r.zip)}`, '') : '';
+        }
+
         async function loadOverview(rn) {
             const [principals, agents, docs, reg] = await Promise.all([
                 query(`SELECT COUNT(*) AS c, COUNT(CASE WHEN fp_termination_date IS NULL OR fp_termination_date = '' THEN 1 END) AS active FROM fara_foreign_principals WHERE registration_number = '${rn}'`),
@@ -821,9 +840,7 @@
             html += `<div class="detail-item"><div class="label">Agents (Short Forms)</div><div class="value large">${a.c || 0}</div><div class="label" style="margin-top:0.3rem">${a.active || 0} active</div></div>`;
             html += `<div class="detail-item"><div class="label">Filed Documents</div><div class="value large">${d.c || 0}</div></div>`;
             html += `<div class="detail-item"><div class="label">Registration Date</div><div class="value">${esc(r.registration_date) || 'Unknown'}</div>${r.termination_date ? '<div class="label" style="margin-top:0.3rem">Terminated ' + esc(r.termination_date) + '</div>' : ''}</div>`;
-            if (r.address_1) {
-                html += `<div class="detail-item" style="grid-column: span 2"><div class="label">Address</div><div class="value">${esc(r.address_1)}${r.address_2 ? ', ' + esc(r.address_2) : ''}, ${esc(r.city)}, ${esc(r.state)} ${esc(r.zip)}</div></div>`;
-            }
+            html += addressItem(r);
             html += '</div>';
 
             // Cross-links
@@ -923,7 +940,7 @@
                     <td>${esc(r.date_stamped) || ''}</td>
                     <td>${esc(r.document_type)}</td>
                     <td>${esc(related)}${esc(country)}</td>
-                    <td>${r.url ? '<a href="' + esc(r.url) + '" target="_blank">View PDF</a>' : ''}</td>
+                    <td>${r.url ? (/^https?:\/\//i.test(r.url) && safeUrl(r.url) ? '<a href="' + esc(safeUrl(r.url)) + '" target="_blank">View PDF</a>' : esc(r.url)) : ''}</td>
                 </tr>`;
             }
 

@@ -367,7 +367,7 @@
             // the failed ones get one plain sentence each. err.message is never shown.
             const armErrors = [];
             const settle = (label, p) => Promise.resolve(p).catch(e => {
-                armErrors.push({ label, tooSlow: /took too long/i.test(String((e && e.message) || '')) });
+                armErrors.push({ label, tooSlow: !!(e && e.tooSlow) });
                 return [];
             });
 
@@ -401,18 +401,7 @@
                         ORDER BY total_income DESC
                         LIMIT 25
                     `)),
-                    settle('federal spending', query(`
-                        SELECT agency, recipient_name, award_category,
-                            COUNT(*) AS award_count,
-                            SUM(award_amount) AS total_amount,
-                            MIN(fiscal_year) AS fy_from,
-                            MAX(fiscal_year) AS fy_to
-                        FROM spending_awards
-                        WHERE rowid IN (SELECT rowid FROM spending_awards_fts WHERE spending_awards_fts MATCH '"${qFTS}"')
-                        GROUP BY agency, recipient_name, award_category
-                        ORDER BY total_amount DESC
-                        LIMIT 25
-                    `)),
+                    Promise.resolve([]),  // federal awards: not asked for while their section is off (STAGED-REMOVED 2026-06-29, below); to restore both, put this query back: git log
                     settle('stock trades', query(`
                         SELECT st.ticker, st.bioguide_id, cm.full_name, cm.party,
                             st.transaction_date, st.transaction_type, st.amount_range,
@@ -461,7 +450,7 @@
                         LIMIT 25
                     `)),
                     settle('public comments', (async () => {   // A.6 (§129/§130): either DB state, API text preferred, source labelled
-                        const T = textShape(await bulkTextAvailable());
+                        const T = textShape(await bulkTextOrThrow());
                         return query(`
                         SELECT c.id, c.title, c.submitter_name, c.agency_id, c.docket_id, c.posted_date,
                                ${T.text} AS comment_text, ${T.col('subtype')} AS subtype, cd.attachment_count, ${T.src} AS text_source
@@ -538,7 +527,7 @@
                             <div class="section-icon" style="background:rgba(245,158,11,0.15);color:var(--dawn-amber);">&#9733;</div>
                             <div class="section-title-wrap">
                                 <div class="section-title">Lobbying Disclosures</div>
-                                <div class="section-subtitle">${formatNumber(lobbying.length)} clients &middot; ${formatMoney(lobbyTotal)} total reported</div>
+                                <div class="section-subtitle">${formatNumber(lobbying.length)} clients &middot; ${formatMoney(lobbyTotal)} in reported fees</div>
                             </div>
                             <a class="section-link" href="/explore/lobbying.html?q=${encodeURIComponent(q)}">View all &rarr;</a>
                         </div>
@@ -659,7 +648,7 @@
                                     <td class="muted">${esc(r.transaction_type || '')}</td>
                                     <td class="muted" style="white-space:nowrap;">${esc(r.amount_range || '')}</td>
                                     <td class="muted">${esc(truncate(r.asset_description, 60))}</td>
-                                    <td>${r.source_url ? '<a href="' + esc(r.source_url) + '" target="_blank" rel="noopener" style="color:var(--dawn-amber);text-decoration:none;font-size:0.75rem;">Source &rarr;</a>' : ''}</td>
+                                    <td>${r.source_url ? '<a href="' + esc(safeUrl(r.source_url)) + '" target="_blank" rel="noopener" style="color:var(--dawn-amber);text-decoration:none;font-size:0.75rem;">Source &rarr;</a>' : ''}</td>
                                 </tr>`;
                             }).join('')}</tbody>
                         </table>
@@ -738,7 +727,7 @@
                                 ${c.attachment_count > 0 ? ' &middot; ' + c.attachment_count + ' attachment' + (c.attachment_count > 1 ? 's' : '') : ''}
                                 ${c.comment_text && c.text_source ? ' &middot; text: ' + esc(c.text_source) : ''}
                             </div>
-                            ${c.comment_text ? '<div style="font-size:0.8rem;color:var(--text-secondary);line-height:1.5;white-space:pre-wrap;">' + escComment(truncate(c.comment_text, 400)) + '</div>' : ''}
+                            ${c.comment_text ? '<div style="font-size:0.8rem;color:var(--text-secondary);line-height:1.5;white-space:pre-wrap;">' + escComment(c.comment_text, 400) + '</div>' : ''}
                         </div>`;
                     });
                     html += `</div>`;

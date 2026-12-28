@@ -20,11 +20,19 @@ no request is made.
 
 Bounds (purple ac1bc2f6's conditions C1-C3, governance 7d826c8f): at most MAX_LOOKUPS candidate lookups a session,
 and none started after MAX_SECONDS of the candidate phase. The rest wait for later sessions: never-asked first, then
-the oldest-asked (by its latest answer), then by id. THROTTLE_LIMIT throttle answers (the source's "Unable to Process
-Request" page, or HTTP 429) within THROTTLE_WINDOW end the session at once, with the window shut. Sized against the
+the oldest-asked (by its latest answer), then by id. Sized against the
 monthly: run_aphis.sh and the PDF fetch share 28,800 s (monthly_update.sh:482), and the 08-27 full extraction took
 5 h 02 m of it (logs/extract_refresh_2026-08-27.log, 08:46:19 to 13:48:50). This step's worst case is about 40 minutes
 (every lookup at its 60 s timeout); a month like 12-03's (16 candidates) takes under a minute.
+
+The refusal stop and the 5xx bound (lib/aura_client.py; the chat's call, relay datadawn green #23 item 2, #24 item 3)
+replace the throttle rule (5 throttle answers in 30 minutes) here. Every lookup first checks the shared marker (none is
+sent while logs/SOURCE_REFUSED.json exists) and the source's own Retry-After. A refusal (HTTP 401, 403, 429 or 451, or
+a block page at any status: the "Unable to Process Request" page, an access-denied or rejected-request page) ends the
+session at once: the answers so far are written, window shut, the marker is written, and the step exits 77. The
+deleted page is USDA's answer and never a refusal. A 5xx, a timeout or a reset is unreadable, never retried here (the
+controls judge the window), and counts toward the shared run bound: 5 such lookups in a row end the session the same
+way, with no marker, exit 75. The request itself is as before: urllib, the declared agent, a 60 s timeout.
 
 Run by run_aphis.sh after the extraction and before the build (never on --db-only). Reads the served build
 (db/aphis.db, before the build replaces it) and the extraction (raw/inspections); appends to
@@ -40,10 +48,14 @@ import sqlite3
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import lib.aura_client as aura  # noqa: E402  the refusal stop and the 5xx bound, shared with 01-04
+
 BASE_DIR = HERE.parent
 DB = BASE_DIR / "db" / "aphis.db"
 OUT = BASE_DIR / "aphis_source_confirmations.json"
@@ -53,10 +65,7 @@ CONTROLS = 3
 MAX_LOOKUPS = 600        # candidate lookups a session (C3)
 MAX_SECONDS = 1800       # no candidate lookup starts after this many seconds of the candidate phase (C3)
 RECHECK_EVERY = 100      # the controls again after every 100 candidate lookups, and after the last (C2)
-THROTTLE_LIMIT = 5       # throttle answers ...
-THROTTLE_WINDOW = 1800   # ... within 30 minutes end the session (C3)
 DELETED_MARKER = b"content has been deleted"
-THROTTLE_MARKER = b"Unable to Process Request"
 SHORT_PAGE = 4096
 _monotonic = time.monotonic
 
@@ -72,12 +81,26 @@ def classify(status, body):
 
 
 def _answer(fetch, url):
-    """(answer, throttled): throttled for the source's 'Unable to Process Request' page or an HTTP 429."""
+    """One lookup's answer, under the shared refusal stop and 5xx bound (the docstring above). Raises SourceRefused on a
+    refusal and SourceUnavailable at the run bound; a 5xx, a timeout or a reset is "unreadable"."""
+    if not aura.before_send("GET", url):
+        return "unreadable"                      # not sent: the source asked for longer than the bound
+    headers = None
     try:
         status, body = fetch(url)
-    except Exception as e:       # an HTTP error, a timeout, a reset: no answer about the report
-        return "unreadable", getattr(e, "code", None) == 429
-    return classify(status, body), (status == 200 and body[:5] != b"%PDF-" and THROTTLE_MARKER in body)
+    except urllib.error.HTTPError as e:          # a non-2xx answer: its status, headers and (short) body are judged
+        status, headers = e.code, e.headers
+        try:
+            body = e.read(aura.BLOCK_PAGE_MAX + 1) or b""
+        except Exception:                        # noqa: BLE001  an unreadable error body judges as no body
+            body = b""
+    except Exception as e:                       # a timeout, a reset: no answer about the report
+        aura.note_unavailable("GET", url, type(e).__name__)
+        return "unreadable"
+    if aura.check_answer("GET", url, status, headers, body, aura.PAGE_BLOCK_MARKERS) == "unavailable":
+        aura.note_unavailable("GET", url, f"HTTP {status}")
+        return "unreadable"
+    return classify(status, body)
 
 
 def _load(path):
@@ -126,21 +149,16 @@ def run(served, extract_links, out_path, fetch, now=None, controls=CONTROLS, spa
     ctl = sorted(listed, key=lambda l: (failed_before.get(l, ""), l))[:controls]
     counts = {"posted": 0, "not_posted": 0, "unreadable": 0}
     st = {"window": True, "control_lookups": 0, "control_failures": 0, "failed": [], "stop_at": None}
-    throttles = []
     pending = []                 # (id, link, answer): the window is known only at the session's end (C2)
     stop = "none"
-
-    def throttled_out():
-        t = _monotonic()
-        throttles.append(t)
-        return sum(1 for x in throttles if t - x < THROTTLE_WINDOW) >= THROTTLE_LIMIT
+    stopped = None               # the SourceStop that ended the session, re-raised once the answers are written
 
     def judge():
-        """Look up every control once; any answer but a PDF shuts the window. Gives the stop it calls for:
-        "throttle" if the throttle rule fired, "control_failed" if a control was not a PDF, else None."""
-        failed = out = False
+        """Look up every control once; any answer but a PDF shuts the window. Gives "control_failed" if a control was
+        not a PDF, else None."""
+        failed = False
         for url in ctl:
-            a, thr = _answer(fetch, url)
+            a = _answer(fetch, url)
             st["control_lookups"] += 1
             if a != "posted":
                 st["window"] = False
@@ -148,10 +166,8 @@ def run(served, extract_links, out_path, fetch, now=None, controls=CONTROLS, spa
                 failed = True
                 if url not in st["failed"]:
                     st["failed"].append(url)
-            if thr and throttled_out():
-                out = True
             time.sleep(spacing)
-        return "throttle" if out else ("control_failed" if failed else None)
+        return "control_failed" if failed else None
 
     if len(ctl) < controls:      # nothing to judge the window by (C1)
         st["window"] = False
@@ -160,38 +176,39 @@ def run(served, extract_links, out_path, fetch, now=None, controls=CONTROLS, spa
         st["window"] = False
         stop = "no_candidates"
     else:
-        # a failed control ends the candidate phase: the window is shut for the session, so no not-posted answer could
-        # count, and the site may be throttling (purple's N6)
-        stop = judge() or "none"
-        if stop != "none":
-            st["stop_at"] = "opening"
-        else:
-            limit = min(len(cands), MAX_LOOKUPS)
-            t0 = _monotonic()
-            for rid, url in cands:
-                if len(pending) >= MAX_LOOKUPS:
-                    stop = "cap"
-                    break
-                if _monotonic() - t0 >= MAX_SECONDS:
-                    stop = "time"
-                    break
-                a, thr = _answer(fetch, url)
-                counts[a] += 1
-                pending.append((rid, url, a))
-                time.sleep(spacing)
-                if thr and throttled_out():
-                    stop = "throttle"
-                    break
-                if len(pending) % RECHECK_EVERY == 0 and len(pending) < limit:
+        try:
+            # a failed control ends the candidate phase: the window is shut for the session, so no not-posted answer
+            # could count, and the site may be throttling (purple's N6)
+            stop = judge() or "none"
+            if stop != "none":
+                st["stop_at"] = "opening"
+            else:
+                limit = min(len(cands), MAX_LOOKUPS)
+                t0 = _monotonic()
+                for rid, url in cands:
+                    if len(pending) >= MAX_LOOKUPS:
+                        stop = "cap"
+                        break
+                    if _monotonic() - t0 >= MAX_SECONDS:
+                        stop = "time"
+                        break
+                    a = _answer(fetch, url)
+                    counts[a] += 1
+                    pending.append((rid, url, a))
+                    time.sleep(spacing)
+                    if len(pending) % RECHECK_EVERY == 0 and len(pending) < limit:
+                        s = judge()
+                        if s:
+                            stop, st["stop_at"] = s, "recheck"
+                            break
+                if stop in ("none", "cap", "time"):     # the controls after the last (C2); a failure is named (N9)
                     s = judge()
                     if s:
-                        stop, st["stop_at"] = s, "recheck"
-                        break
-            if stop in ("none", "cap", "time"):     # the controls after the last (C2); a failure is named (N9)
-                s = judge()
-                if s:
-                    stop, st["stop_at"] = s, "closing"
-    if stop == "throttle":
+                        stop, st["stop_at"] = s, "closing"
+        except aura.SourceStop as e:              # a refusal or the run bound: nothing more is looked up
+            stopped = e
+            stop = "refused" if isinstance(e, aura.SourceRefused) else "unavailable"
+    if stopped is not None:
         st["window"] = False
 
     for rid, url, a in pending:
@@ -205,9 +222,11 @@ def run(served, extract_links, out_path, fetch, now=None, controls=CONTROLS, spa
                "control_failures": st["control_failures"], "window_open": st["window"], "candidates": len(cands),
                "looked_up": len(pending), "left": len(cands) - len(pending), "stop": stop,
                "control_stop_at": st["stop_at"], "control_links": ctl, "failed_controls": st["failed"],
-               "throttle_answers": len(throttles), "no_link": no_link, **counts}
+               "stopped_by": str(stopped) if stopped is not None else None, "no_link": no_link, **counts}
     j["sessions"].append(summary)
     _write(out_path, j)
+    if stopped is not None:
+        raise stopped
     return summary
 
 
@@ -235,9 +254,15 @@ def main():
         served = c.execute("SELECT id, NULLIF(TRIM(COALESCE(pdf_url, '')), '') FROM inspections").fetchall()
     finally:
         c.close()
-    s = run(served, links, OUT, _fetch)
+    try:
+        s = run(served, links, OUT, _fetch)
+    except aura.SourceStop as e:
+        print(f"Source-state lookups STOPPED ({e}); the answers so far are appended to {OUT}, window shut. "
+              + ("Nothing more is fetched while the marker stands (decisions_log §419); exit 77."
+                 if isinstance(e, aura.SourceRefused) else "No marker: the next run looks up as normal; exit 75."))
+        raise
     why = {"none": "all looked up", "cap": f"stopped at the cap of {MAX_LOOKUPS}",
-           "time": f"stopped at the {MAX_SECONDS} s bound", "throttle": "STOPPED on the throttle rule",
+           "time": f"stopped at the {MAX_SECONDS} s bound",
            "control_failed": f"a control was not a PDF at the {s['control_stop_at']} round; window SHUT",
            "no_candidates": "nothing to look up, no request made",
            "too_few_controls": f"NOTHING looked up: fewer than {CONTROLS} listed reports to judge the window by"}
@@ -248,8 +273,7 @@ def main():
           f"{s['unreadable']} unreadable), {s['left']} left for a later session ({why.get(s['stop'], s['stop'])}); "
           f"window {window} on "
           f"{s['controls']} control(s), {s['control_lookups']} control lookup(s), {s['control_failures']} not a PDF; "
-          f"{s['throttle_answers']} throttle answer(s); {s['no_link']} served report(s) with no link, never looked "
-          f"up. Appended to {OUT}")
+          f"{s['no_link']} served report(s) with no link, never looked up. Appended to {OUT}")
 
 
 if __name__ == "__main__":

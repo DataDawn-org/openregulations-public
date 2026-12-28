@@ -41,6 +41,7 @@ Usage:
     python3 16_committee_hearings.py --full             # the same listing (kept for existing callers)
     python3 16_committee_hearings.py --since 2020-01-01 # issued on or after a specific date
     python3 16_committee_hearings.py --congress 118     # specific congress only
+    python3 16_committee_hearings.py --fill-member-ids  # add govinfo's member IDs to hearings downloaded before they were kept
 """
 
 import argparse
@@ -62,10 +63,15 @@ import feed_hc  # noqa: E402  (the feed's health check: decisions_log §591, §6
 
 # === Configuration ===
 GOVINFO_API = "https://api.govinfo.gov"
+# The declared agent: decisions_log §419 A1's string (the owner's 166), on every outside fetch (owner queue 1721; relay
+# datadawn green #28). A source that refuses it stops the fetch and goes to the agency through the owner, never back to
+# an old or browser string (§419's term; §1050).
+USER_AGENT = "Mozilla/5.0 (compatible; DataDawn/1.0; +https://datadawn.org)"
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 CONFIG_FILE = PROJECT_DIR / "scripts" / "config.json"
 
 OUTPUT_DIR = PROJECT_DIR / "hearings"
+RAW_MODS_DIR = PROJECT_DIR / "hearings_raw" / "mods"   # the MODS files kept in March 2026; read only
 LOG_DIR = PROJECT_DIR / "logs"
 STATE_FILE = LOG_DIR / "hearings_state.json"
 
@@ -132,7 +138,7 @@ def create_session(api_key):
         respect_retry_after_header=True,
     )
     session.mount("https://", HTTPAdapter(max_retries=retries, pool_maxsize=4))
-    session.headers.update({"User-Agent": "OpenRegs/1.0 (committee hearings project)",
+    session.headers.update({"User-Agent": USER_AGENT,
                             "X-Api-Key": api_key})
     return session
 
@@ -219,14 +225,72 @@ def fetch_package_ids(session, since_dt, limit=None):
     return package_ids
 
 
+def member_ids(root):
+    """{authority name: bioguide ID} from a MODS record's congMember entries; a name with two different IDs gets none."""
+    found = {}
+    for cm in root.iter("{%s}congMember" % MODS_NS["m"]):
+        for n in cm.findall("m:name[@type='authority-fnf']", MODS_NS):
+            if n.text and n.text.strip() and cm.get("bioGuideId"):
+                found.setdefault(" ".join(n.text.split()), set()).add(cm.get("bioGuideId"))
+    return {n: next(iter(b)) for n, b in found.items() if len(b) == 1}
+
+
+def fill_member_ids(session, limit=None):
+    """One pass over the hearings already on disk whose members have no "bioguide_id" key yet: adds govinfo's ID to each
+    member (null where its record has none) from the kept MODS file in hearings_raw/mods, or else from govinfo. Adds that
+    key only, whole file replaced at once; a hearing that can't be read is left for the next run. Returns the counts."""
+    st = {"already": 0, "filled": 0, "from_disk": 0, "fetched": 0, "errors": 0, "members": 0, "with_id": 0}
+    for path in sorted(OUTPUT_DIR.glob("*.json")):
+        hearing = json.loads(path.read_text(encoding="utf-8"))
+        members = hearing.get("members") or []
+        if all("bioguide_id" in m for m in members):
+            st["already"] += 1
+            continue
+        if limit is not None and st["filled"] + st["errors"] >= limit:
+            break
+        raw = RAW_MODS_DIR / f"{path.stem}.xml"
+        try:
+            if raw.exists():
+                root = ET.parse(raw).getroot()
+                st["from_disk"] += 1
+            else:
+                resp = session.get(f"{GOVINFO_API}/packages/{path.stem}/mods", timeout=30)
+                time.sleep(REQUEST_DELAY)
+                resp.raise_for_status()
+                root = ET.fromstring(resp.text)
+                st["fetched"] += 1
+        except Exception as e:
+            log.error(f"  {path.stem}: {type(e).__name__}; left as it is")
+            st["errors"] += 1
+            continue
+        ids = member_ids(root)
+        for m in members:
+            m["bioguide_id"] = ids.get(" ".join(m["name"].split()))
+            st["members"] += 1
+            st["with_id"] += bool(m["bioguide_id"])
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(hearing, indent=2, ensure_ascii=False), encoding="utf-8")
+        os.chmod(tmp, path.stat().st_mode & 0o777)
+        os.replace(tmp, path)
+        st["filled"] += 1
+        if st["filled"] % 5000 == 0:
+            log.info(f"  Progress: {st}")
+    log.info(f"Member IDs filled: {st}")
+    return st
+
+
 def parse_mods(xml_text):
     """Parse MODS XML into structured hearing data."""
     root = ET.fromstring(xml_text)
     hearing = {}
 
     # Title
+    # The record's own title: a titleInfo directly under the record, with no type. Old library-catalogued records (GOVPUB)
+    # put a series' title ahead of it, inside a relatedItem ("S. hrg. ; 103-473"). None: the first title there is.
+    own = [t.findtext("m:title", "", MODS_NS).strip() for t in root.findall("m:titleInfo", MODS_NS) if not t.get("type")]
     title_el = root.find(".//m:titleInfo/m:title", MODS_NS)
-    hearing["title"] = title_el.text.strip() if title_el is not None and title_el.text else ""
+    hearing["title"] = next((t for t in own if t), "") or (
+        title_el.text.strip() if title_el is not None and title_el.text else "")
 
     # Date
     date_el = root.find(".//m:originInfo/m:dateIssued", MODS_NS)
@@ -287,7 +351,9 @@ def parse_mods(xml_text):
                 })
     hearing["committees"] = committees
 
-    # Members — personal names with description "United States Congressional Member"
+    # Members — personal names with description "United States Congressional Member". govinfo's own member ID sits in a
+    # separate congMember entry, whose authority name is the same text (relay datadawn yellow #4 item 5).
+    ids = member_ids(root)
     members = []
     for name in root.findall(".//m:name[@type='personal']", MODS_NS):
         desc = name.find("m:description", MODS_NS)
@@ -297,6 +363,7 @@ def parse_mods(xml_text):
             members.append({
                 "name": " ".join(parts),
                 "role": roles[0] if roles else "committee member",
+                "bioguide_id": ids.get(" ".join(" ".join(parts).split())),
             })
     hearing["members"] = members
 
@@ -326,14 +393,17 @@ def parse_mods(xml_text):
     hearing["bill_references"] = bills
     hearing["statute_references"] = statutes
 
-    # URLs
-    for loc in root.findall(".//m:location/m:url", MODS_NS):
+    # URLs: govinfo's own only (GOVPUB records add library links, "Electronic resource (PDF)" at ProQuest and the like).
+    # The record's own links are read last, so they win over those of a part (an errata sheet, one volume).
+    for loc in root.findall(".//m:location/m:url", MODS_NS) + root.findall("m:location/m:url", MODS_NS):
         label = loc.get("displayLabel", "")
-        if "PDF" in label and loc.text:
+        if not (loc.text or "").startswith("https://www.govinfo.gov/"):
+            continue
+        if "PDF" in label:
             hearing["pdf_url"] = loc.text
-        elif "HTML" in label and loc.text:
+        elif "HTML" in label:
             hearing["html_url"] = loc.text
-        elif "Content Detail" in label and loc.text:
+        elif "Content Detail" in label:
             hearing["detail_url"] = loc.text
 
     return hearing
@@ -603,9 +673,16 @@ def main():
     parser.add_argument("--congress", type=int, help="Only download hearings from this congress number")
     parser.add_argument("--limit", type=int, help="Stop after downloading this many hearings (for testing)")
     parser.add_argument("--dry-run", action="store_true", help="List packages without downloading")
+    parser.add_argument("--fill-member-ids", action="store_true",
+                        help="Add govinfo's member IDs to the hearings already on disk, then stop (--limit applies)")
     args = parser.parse_args()
 
     session = create_session(load_api_key())
+    if args.fill_member_ids:
+        sys.path.insert(0, str(PROJECT_DIR.parent / "tools"))
+        from corpus_lock import gate
+        gate("openregs", intent="16_committee_hearings.py --fill-member-ids (adds govinfo's member IDs to hearings/*.json)")
+        sys.exit(1 if fill_member_ids(session, args.limit)["errors"] else 0)
     state = load_state()
 
     # Newest issue date held: a record only (the state's, or on the first run after 2026-10-26, the newest on disk).

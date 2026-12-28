@@ -58,7 +58,7 @@
           "replacement": "lobbying_filings.income_amount, lobbying_filings.expense_amount, or COALESCE(income_amount, expense_amount)"
         }
       ],
-      "aggregation_guidance": "To aggregate lobbying spend: JOIN lobbying_activities to lobbying_filings ON filing_uuid, SUM the filing-level columns, and filter to LD-2 quarterly activity reports with WHERE filing_type GLOB '[1234Q]*' (LD-203 contribution reports carry a semantically different income field and would double-count)."
+      "aggregation_guidance": "To aggregate lobbying spend: JOIN lobbying_activities to lobbying_filings ON filing_uuid, SUM the filing-level columns, and filter to LD-2 quarterly activity reports with WHERE filing_type GLOB '[1234Q]*' (LD-203 contribution reports carry a semantically different income field and would double-count). Corrected 2026-12-22: the reports this filter leaves out aren't LD-203. They are the LD-2 activity reports filed twice a year before 2008, with filing types starting with M or Y."
     }
   ]
 }

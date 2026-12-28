@@ -28,6 +28,8 @@ from lib.aura_client import (
     RAW_DIR,
     STATE_DIR,
     SEARCH_CHARS,
+    SourceRefused,
+    SourceStop,
     StateTracker,
     TooManyResultsError,
     deduplicate,
@@ -179,6 +181,13 @@ def extract_category(
                     state.mark_completed(category, prefix, len(results))
                     all_results.extend(results)
 
+                except SourceStop:
+                    # The source refused a worker (the refusal stop), or its requests ended "source unavailable"
+                    # too often in a row (the 5xx bound): drop every queued prefix, save nothing for this one, stop. A
+                    # prefix already handed to the worker finds the stop (the marker, or the worker's own) and sends
+                    # nothing.
+                    executor.shutdown(wait=True, cancel_futures=True)
+                    raise
                 except Exception as e:
                     logger.error(f"[{category}] Prefix '{prefix}' worker failed: {e}")
     else:
@@ -266,6 +275,14 @@ def main():
                 parallel=not args.sequential,
             )
             summary[category] = len(results)
+        except SourceRefused as e:
+            logger.critical(f"Extraction STOPPED in '{category}': {e}. Nothing more is fetched (decisions_log §419); "
+                            "the refusal goes to the agency through the owner (§1050). Exit 77.")
+            raise
+        except SourceStop as e:
+            logger.critical(f"Extraction STOPPED in '{category}': {e}. No marker: the next run starts as normal "
+                            "(relay datadawn green #24). Exit 75.")
+            raise
         except Exception as e:
             logger.error(f"Category '{category}' failed: {e}")
             summary[category] = f"ERROR: {e}"

@@ -94,6 +94,7 @@ rate = RateLimiter(MIN_INTERVAL)
 def create_session():
     s = requests.Session()
     s.headers["X-Api-Key"] = API_KEY
+    s.headers["User-Agent"] = "Mozilla/5.0 (compatible; DataDawn/1.0; +https://datadawn.org)"  # decisions_log §419 A1
     retry = Retry(
         total=3,
         backoff_factor=5,

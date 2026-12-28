@@ -392,6 +392,16 @@
            screen instead of running off it (it overflowed a 320 px screen by 762 px). */
         nav, .nav-links { flex-wrap: wrap; }
         @media (max-width: 768px) { nav { row-gap: 0.75rem; } .nav-links { row-gap: 0.5rem; } }
+        /* the same for the search box and the tabs: on a 390 px screen the button and the last two tabs ran off it */
+        @media (max-width: 768px) {
+            .search-box input { min-width: 0; }
+            .tabs { flex-wrap: wrap; }
+        }
+        @media (max-width: 480px) {
+            .search-icon { padding: 0 0.25rem 0 0.6rem; }
+            .search-btn { padding: 0.9rem 1rem; }
+            .tab { padding: 0.7rem 0.8rem; }
+        }
     </style>
 </head>
 <body>
@@ -510,6 +520,9 @@
             }
         }
 
+        // Reports that Congress.gov no longer lists under this number: what to say, and the day we saved what we show. Loader 17's weekly log names new ones.
+        const CRS_GONE = new Map([["R43434", ["Congress.gov no longer lists this report in its public data.", "May 16, 2026"]], ["R48977", ["Congress.gov now lists this report as R48978.", "June 13, 2026"]]]);
+
         async function searchCRS(q, offset) {
             currentOffset = offset;
             let where = '1=1';
@@ -553,22 +566,23 @@
                     <div class="result-card">
                         <div class="card-header">
                             <div><span class="badge-crs">CRS</span></div>
-                            <div class="meta-item">${esc(r.publish_date)}</div>
+                            <div class="meta-item">${esc((r.publish_date || '').slice(0, 10))}</div>
                         </div>
                         <div class="card-title">
-                            ${r.html_url ? '<a href="' + esc(r.html_url) + '" target="_blank">' + esc(r.title) + '</a>' :
-                              r.pdf_url ? '<a href="' + esc(r.pdf_url) + '" target="_blank">' + esc(r.title) + '</a>' :
+                            ${r.html_url ? '<a href="' + esc(safeUrl(r.html_url)) + '" target="_blank">' + esc(r.title) + '</a>' :
+                              r.pdf_url ? '<a href="' + esc(safeUrl(r.pdf_url)) + '" target="_blank">' + esc(r.title) + '</a>' :
                               esc(r.title)}
                         </div>
                         <div class="card-meta">
                             ${r.authors ? '<div class="meta-item">' + esc(r.authors) + '</div>' : ''}
                             ${r.topics ? '<div class="meta-item"><span>' + esc(r.topics) + '</span></div>' : ''}
-                            ${r.status ? '<div class="meta-item">' + esc(r.status) + '</div>' : ''}
+                            ${r.status && !CRS_GONE.has(r.id) ? '<div class="meta-item">' + esc(r.status) + '</div>' : ''}
                         </div>
                         ${summary ? '<div class="card-summary">' + esc(summary) + '</div>' : ''}
+                        ${CRS_GONE.has(r.id) ? '<div class="card-meta" style="margin-top:0.5rem"><div class="meta-item">' + esc(CRS_GONE.get(r.id)[0]) + ' The title, authors and summary here are the ones we saved on ' + esc(CRS_GONE.get(r.id)[1]) + '.</div></div>' : ''}
                         <div class="card-meta" style="margin-top:0.5rem">
-                            ${r.html_url ? '<div class="meta-item"><a href="' + esc(r.html_url) + '" target="_blank" class="doc-link">Read report &rarr;</a></div>' : ''}
-                            ${r.pdf_url ? '<div class="meta-item"><a href="' + esc(r.pdf_url) + '" target="_blank" class="doc-link">PDF &rarr;</a></div>' : ''}
+                            ${r.html_url ? '<div class="meta-item"><a href="' + esc(safeUrl(r.html_url)) + '" target="_blank" class="doc-link">Read report &rarr;</a></div>' : ''}
+                            ${r.pdf_url ? '<div class="meta-item"><a href="' + esc(safeUrl(r.pdf_url)) + '" target="_blank" class="doc-link">PDF &rarr;</a></div>' : ''}
                             <div class="meta-item"><a href="/openregs/crs_reports/${encodeURIComponent(r.id)}" target="_blank" class="doc-link">Raw record &rarr;</a></div>
                         </div>
                     </div>`;
@@ -640,8 +654,8 @@
                             <div class="meta-item">${esc(r.date_issued)}</div>
                         </div>
                         <div class="card-title">
-                            ${r.html_url ? '<a href="' + esc(r.html_url) + '" target="_blank">' + esc(r.title) + '</a>' :
-                              r.pdf_url ? '<a href="' + esc(r.pdf_url) + '" target="_blank">' + esc(r.title) + '</a>' :
+                            ${r.html_url ? '<a href="' + esc(safeUrl(r.html_url)) + '" target="_blank">' + esc(r.title) + '</a>' :
+                              r.pdf_url ? '<a href="' + esc(safeUrl(r.pdf_url)) + '" target="_blank">' + esc(r.title) + '</a>' :
                               esc(r.title)}
                         </div>
                         <div class="card-meta">
@@ -650,8 +664,8 @@
                         </div>
                         ${abstract ? '<div class="card-summary">' + esc(abstract) + '</div>' : ''}
                         <div class="card-meta" style="margin-top:0.5rem">
-                            ${r.html_url ? '<div class="meta-item"><a href="' + esc(r.html_url) + '" target="_blank" class="doc-link">Read report &rarr;</a></div>' : ''}
-                            ${r.pdf_url ? '<div class="meta-item"><a href="' + esc(r.pdf_url) + '" target="_blank" class="doc-link">PDF &rarr;</a></div>' : ''}
+                            ${r.html_url ? '<div class="meta-item"><a href="' + esc(safeUrl(r.html_url)) + '" target="_blank" class="doc-link">Read report &rarr;</a></div>' : ''}
+                            ${r.pdf_url ? '<div class="meta-item"><a href="' + esc(safeUrl(r.pdf_url)) + '" target="_blank" class="doc-link">PDF &rarr;</a></div>' : ''}
                             <div class="meta-item"><a href="/openregs/gao_reports/${encodeURIComponent(r.package_id)}" target="_blank" class="doc-link">Raw record &rarr;</a></div>
                         </div>
                     </div>`;
@@ -753,10 +767,11 @@
                 const rows = await query(`
                     SELECT cr.id AS report_id, cr.title AS report_title, cr.publish_date,
                            cr.topics, cr.html_url, cr.pdf_url,
-                           cb.bill_title, cb.bill_id, cb.congress, cb.bill_type, cb.bill_number
+                           MAX(cb.bill_title) AS bill_title, cb.bill_id
                     FROM crs_report_bills cb
                     JOIN crs_reports cr ON cb.report_id = cr.id
                     WHERE cb.bill_id IS NOT NULL
+                    GROUP BY cr.id, cb.bill_id
                     ORDER BY cr.publish_date DESC
                     LIMIT 100
                 `);
@@ -772,13 +787,14 @@
                         <div class="result-card">
                             <div class="card-header">
                                 <div><span class="badge-crs">CRS</span></div>
-                                <div class="meta-item">${esc(r.publish_date)}</div>
+                                <div class="meta-item">${esc((r.publish_date || '').slice(0, 10))}</div>
                             </div>
                             <div class="card-title">
-                                ${r.html_url ? '<a href="' + esc(r.html_url) + '" target="_blank">' + esc(r.report_title) + '</a>' : esc(r.report_title)}
+                                ${r.html_url ? '<a href="' + esc(safeUrl(r.html_url)) + '" target="_blank">' + esc(r.report_title) + '</a>' : esc(r.report_title)}
                             </div>
                             <div class="card-meta">
                                 ${r.topics ? '<div class="meta-item"><span>' + esc(r.topics) + '</span></div>' : ''}
+                                ${CRS_GONE.has(r.report_id) ? '<div class="meta-item">' + esc(CRS_GONE.get(r.report_id)[0]) + '</div>' : ''}
                             </div>
                             <div class="card-meta" style="margin-top:0.5rem">
                                 <div class="meta-item">Related bill:

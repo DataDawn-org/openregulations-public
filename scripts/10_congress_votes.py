@@ -7,11 +7,13 @@ including individual member votes for each roll call.
 
 Data sources:
   - Congress.gov API v3 (house-vote endpoint) for House votes in 118-119
-  - House Clerk XML (clerk.house.gov) for House votes in 106-117
+  - House Clerk XML (clerk.house.gov) for House votes in 106-117, and for the party, the description and an amendment
+    vote's bill on the votes the API lists (118-119)
   - Senate.gov XML for all Senate votes (106-119)
 
 Produces:
   - Raw JSON files under congress_gov/votes/{congress}/{chamber}/
+  - The Clerk's facts for the API's House votes, under congress_gov/votes_clerk/{congress}/
   - SQLite database at votes.db with tables:
       roll_call_votes  — one row per vote
       member_votes     — one row per member per vote
@@ -26,6 +28,7 @@ Usage:
 import argparse
 import json
 import logging
+import os
 import re
 import sqlite3
 import sys
@@ -76,6 +79,46 @@ PAGE_FAILURES = []
 # Set by --skip-senate: the weekly pauses www.senate.gov while it refuses us, and the House votes still download
 # (decisions_log §770; the switch is in weekly_update.sh). Test: selftest_senate_pause.py.
 SKIP_SENATE = False
+
+# The Senate leg stops at the first refusal (relay datadawn blue #1 item 2, session f3e0deb8; orange 15e80665's #21
+# option (b), tightened; the owner's July words "we stop period", input in §1050 that no section applies to this
+# step, decisions_log :47874). The
+# first refused Senate list or page (401, 403, 429, or Akamai's answer) ends the Senate leg for the whole run: nothing
+# more is asked of www.senate.gov, in any congress; the House half runs on. A 5xx is judged first (a block page at a
+# 5xx is a refusal, never asked again), then retried in the code at most 3 times (0, 2, 4 s, what urllib3's
+# backoff_factor=1 did); 5 requests in a row unavailable (a 5xx after its retries, a timeout, a refused connection)
+# end the leg too, any other answer resetting the count (as green's APHIS stop, round 3). The failed list or page is
+# recorded as before, so the run exits 1 at the very end. Tests: selftest_votes_block_paths.py and
+# selftest_votes_list_failures.py.
+SENATE_ROOT = "https://www.senate.gov/"
+SENATE_STOP = None                       # why the Senate leg stopped this run; set once, never cleared
+SENATE_REFUSAL_STATUSES = (401, 403, 429)
+SENATE_5XX_BACKOFF = (0, 2, 4)           # the code's retries of a 5xx GET, after the answer is judged
+SENATE_UNAVAILABLE_IN_A_ROW = 5
+_senate_unavailable = 0
+# Akamai's refusal (decisions_log §813, measured 11-01: `Server: AkamaiGHost`, an `X-Reference-Error` header, an
+# "Access Denied" page with an errors.edgesuite.net reference): answered by Akamai = refused at any status; the page
+# markers are read only at 4xx/5xx (the markers orange 15e80665's 12-19 probe greps for).
+SENATE_BLOCK_BODY_MARKERS = (b"edgesuite", b"access denied", b"reference #", b"akamai")
+
+
+# The House Clerk's own file for each vote the Congress.gov API lists (relay datadawn blue #9 item 1). The API gives a
+# member's party as of the day it is asked, not the day of the vote; it has no description; and it names no bill on an
+# amendment vote. The Clerk's file, which each such vote links to, has all three. The API's record stays on disk as it
+# came; the Clerk's facts are kept in votes_clerk/, beside votes/ and never inside it, because build_database() loads
+# every JSON file under votes/. A 404 is a file not posted yet: asked again next run. A refusal (401, 403, 429), or five
+# requests in a row unavailable, ends these reads for the run. Any failure but a 404 makes the run exit 1 at the end.
+# Test: selftest_votes_clerk_facts.py.
+CLERK_INTERVAL = 1.0
+CLERK_REFUSAL_STATUSES = (401, 403, 429)
+CLERK_UNAVAILABLE_IN_A_ROW = 5
+CLERK_FAILURES = []
+CLERK_STOP = None                        # why these reads stopped this run; set once, never cleared
+CLERK_URL = re.compile(r"https://clerk\.house\.gov/evs/\d{4}/roll\d{3,}\.xml")
+
+
+class SenateStop(Exception):
+    """The Senate leg stopped this run (SENATE_STOP says why)."""
 
 # === Logging ===
 LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -131,11 +174,17 @@ def create_api_session(api_key):
 
 
 def create_xml_session():
-    """Create requests session for XML downloads (House Clerk / Senate.gov)."""
+    """Create requests session for XML downloads (House Clerk / Senate.gov). The House keeps urllib3's retries. For
+    www.senate.gov (a longer prefix, so requests picks its adapter) urllib3 retries only a failed connection, a request
+    never sent; a 5xx is retried by senate_get after it is judged, and a read timeout counts as unavailable (relay
+    datadawn blue #1 item 2: urllib3 would ask a Senate block page served at a 5xx again 3 times before anything read
+    it)."""
     session = requests.Session()
     retries = Retry(total=3, backoff_factor=1,
                     status_forcelist=[500, 502, 503, 504])
     session.mount("https://", HTTPAdapter(max_retries=retries))
+    session.mount(SENATE_ROOT, HTTPAdapter(max_retries=Retry(
+        total=3, connect=3, read=0, status=0, other=0, redirect=None, backoff_factor=1, status_forcelist=())))
     session.headers.update({
         "User-Agent": USER_AGENT,
     })
@@ -159,9 +208,35 @@ def api_get(session, url, params=None):
         return None
 
 
+def senate_refused(resp):
+    """-> why, when www.senate.gov (or Akamai in front of it) refused this answer, else None."""
+    h = {str(k).lower(): str(v) for k, v in (getattr(resp, "headers", None) or {}).items()}
+    if "akamaighost" in h.get("server", "").lower() or "x-reference-error" in h:
+        return f"HTTP {resp.status_code}, answered by Akamai (block page)"
+    if resp.status_code >= 400:
+        body = (getattr(resp, "content", b"") or b"")[:65536].lower()
+        if any(m in body for m in SENATE_BLOCK_BODY_MARKERS):
+            return f"HTTP {resp.status_code}, Akamai's block page"
+    if resp.status_code in SENATE_REFUSAL_STATUSES:
+        return f"HTTP {resp.status_code}"
+    return None
+
+
+def _senate_stop(why, what):
+    """End the Senate leg for this run: one ERROR line, then SenateStop."""
+    global SENATE_STOP
+    SENATE_STOP = f"{what}: {why}"
+    log.error(f"Senate leg stopped: {SENATE_STOP}; www.senate.gov is not asked again this run "
+              f"(the House votes continue, exit 1 at the end)")
+    raise SenateStop(SENATE_STOP)
+
+
 def xml_get(session, url, list_name=None, page_name=None):
     """Download an XML resource with polite delay. A failed fetch of a vote list (list_name set) or of a Senate vote
-    page (page_name set) is recorded; a 404 is not a failure."""
+    page (page_name set) is recorded; a 404 is not a failure. A www.senate.gov URL goes to senate_get (relay datadawn
+    blue #1 item 2); the House path below is unchanged."""
+    if url.startswith(SENATE_ROOT):
+        return senate_get(session, url, list_name, page_name)
     time.sleep(XML_INTERVAL)
     try:
         resp = session.get(url, timeout=30)
@@ -176,6 +251,56 @@ def xml_get(session, url, list_name=None, page_name=None):
         if page_name:
             PAGE_FAILURES.append(page_name)
         return None
+
+
+def senate_get(session, url, list_name=None, page_name=None):
+    """A www.senate.gov fetch, judged before anything is asked again: the first refusal raises SenateStop, after the
+    failure is recorded; a 5xx is retried at most 3 times (0/2/4 s); a 5xx after its retries, a timeout or a refused
+    connection is recorded and counts as unavailable, the SENATE_UNAVAILABLE_IN_A_ROW-th in a row raising SenateStop;
+    any other answer resets the count; a 404 is not a failure (relay datadawn blue #1 item 2)."""
+    global _senate_unavailable
+    what = list_name or page_name or url
+    if SENATE_STOP:
+        raise SenateStop(SENATE_STOP)
+
+    def failed(msg):
+        log.error(f"XML download error for {url}: {msg}")
+        if list_name:
+            LIST_FAILURES.append(list_name)
+        if page_name:
+            PAGE_FAILURES.append(page_name)
+
+    time.sleep(XML_INTERVAL)
+    why = None
+    for attempt, wait in enumerate((None,) + SENATE_5XX_BACKOFF):
+        if wait:
+            time.sleep(wait)
+        try:
+            resp = session.get(url, timeout=30)
+        except requests.exceptions.RequestException as e:      # a timeout, a refused or reset connection
+            why = f"{type(e).__name__}: {e}"
+            break
+        refused = senate_refused(resp)
+        if refused:
+            failed(refused)
+            _senate_stop(refused, what)
+        if resp.status_code >= 500:
+            why = f"HTTP {resp.status_code}"
+            continue
+        _senate_unavailable = 0
+        if resp.status_code == 404:
+            return None
+        try:
+            resp.raise_for_status()
+        except requests.exceptions.RequestException as e:
+            failed(e)
+            return None
+        return resp.content  # #253: bytes -> ET honors declared encoding; fixes BOM'd Clerk XML dropped under resp.text (ISO-8859-1 default)
+    failed(why)
+    _senate_unavailable += 1
+    if _senate_unavailable >= SENATE_UNAVAILABLE_IN_A_ROW:
+        _senate_stop(f"{_senate_unavailable} requests in a row unavailable (last: {why})", what)
+    return None
 
 
 def normalize_bill_id(legislation_type, legislation_number, congress):
@@ -316,7 +441,7 @@ def download_house_votes_api(api_session, congress, out_dir):
                 vote.get("legislationNumber"),
                 congress
             ),
-            "description": vote.get("voteType", ""),
+            "description": "",  # the API has none; the Clerk's file does (with_clerk_facts)
             "source_url": vote.get("sourceDataURL", ""),
             "members": member_data.get("results", []),
         }
@@ -506,6 +631,120 @@ def download_house_votes_xml(xml_session, congress, out_dir):
 
 
 # ===================================================================
+# The Clerk's facts for the API's House votes (congresses 118+)
+# ===================================================================
+
+def clerk_facts_file(congress, session, roll_num):
+    """Where one vote's Clerk facts are kept: beside votes/, never inside it."""
+    return OUTPUT_DIR.parent / "votes_clerk" / str(congress) / f"house_{session}_{roll_num}.json"
+
+
+def parse_clerk_facts(xml_bytes, congress, session, roll_num):
+    """The Clerk's party by member, description, amendment and bill for one vote; None when the answer isn't that vote's
+    file (another vote's, a web page, or a file with no members)."""
+    rec = parse_house_clerk_xml(xml_bytes, congress)
+    if not rec:
+        return None
+    meta = ET.fromstring(xml_bytes).find("vote-metadata")
+
+    def text(tag):
+        return (meta.findtext(tag) or "").strip()
+
+    if (text("congress"), rec["session"], rec["roll_call_number"]) != (str(congress), int(session), int(roll_num)):
+        return None
+    parties = {m["bioguideID"]: m["voteParty"] for m in rec["members"] if m["bioguideID"] and m["voteParty"]}
+    if not parties:
+        return None
+    return {
+        "congress": congress, "session": int(session), "roll_call_number": int(roll_num),
+        "description": rec["description"], "amendment_number": text("amendment-num"),
+        "amendment_author": text("amendment-author"), "legislation_type": rec["legislation_type"],
+        "legislation_number": rec["legislation_number"], "bill_id": rec["bill_id"], "parties": parties,
+    }
+
+
+def download_clerk_facts(xml_session, congress, house_dir):
+    """Read the Clerk's file for every API-listed House vote on disk that has none yet, one a second."""
+    global CLERK_STOP
+    todo = []
+    for f in house_dir.glob("house_*_*.json"):
+        session, roll_num = (int(x) for x in f.stem.split("_")[1:3])
+        if not clerk_facts_file(congress, session, roll_num).exists():
+            todo.append((session, roll_num, f))
+    got = missing = in_a_row = 0
+    for session, roll_num, f in sorted(todo):
+        if CLERK_STOP:
+            break
+        with open(f) as fh:
+            record = json.load(fh)
+        if record.get("source") != "congress_api":
+            continue
+        name, url = f"{congress}-{session} roll {roll_num}", record.get("source_url") or ""
+        if not CLERK_URL.fullmatch(url):
+            log.error(f"  House vote {name}: no Clerk address on record")
+            CLERK_FAILURES.append(name)
+            continue
+        time.sleep(CLERK_INTERVAL)
+        try:
+            resp = xml_session.get(url, timeout=30)
+            if resp.status_code in CLERK_REFUSAL_STATUSES:
+                CLERK_STOP = f"HTTP {resp.status_code} for {name}"
+                CLERK_FAILURES.append(name)
+                break
+            if resp.status_code == 404:
+                missing, in_a_row = missing + 1, 0
+                continue
+            resp.raise_for_status()
+        except requests.exceptions.RequestException as e:
+            log.error(f"  Clerk file for House vote {name}: {type(e).__name__}")
+            CLERK_FAILURES.append(name)
+            in_a_row += 1
+            if in_a_row >= CLERK_UNAVAILABLE_IN_A_ROW:
+                CLERK_STOP = f"{in_a_row} requests in a row unavailable, the last for {name}"
+            continue
+        in_a_row = 0
+        facts = parse_clerk_facts(resp.content, congress, session, roll_num)
+        if not facts:
+            log.error(f"  Clerk file for House vote {name}: the answer isn't that vote's file; not used")
+            CLERK_FAILURES.append(name)
+            continue
+        facts["source_url"] = url
+        out = clerk_facts_file(congress, session, roll_num)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out.with_suffix(".tmp")
+        with open(tmp, "w") as fh:
+            json.dump(facts, fh)
+        os.replace(tmp, out)
+        got += 1
+        if got % 100 == 0:
+            log.info(f"  Clerk files, House {congress}: {got} read so far...")
+    if CLERK_STOP:
+        log.error(f"  Clerk reads stopped for this run: {CLERK_STOP}")
+    log.info(f"  Clerk files, House {congress}: {got} read, {missing} not posted yet")
+
+
+def with_clerk_facts(record):
+    """(record, state) for the build. A House vote from the API takes the Clerk's party and description, and the Clerk's
+    bill when the API names none; an amendment vote with no description takes the Clerk's name for the amendment. With no
+    Clerk file yet, the API's party stays and the description is blank. Any other record comes back as it is."""
+    if record.get("source") != "congress_api" or record.get("chamber") != "house":
+        return record, None
+    record = dict(record, description="")
+    try:
+        with open(clerk_facts_file(record["congress"], record["session"], record["roll_call_number"])) as fh:
+            facts = json.load(fh)
+    except (OSError, json.JSONDecodeError):
+        return record, "without"
+    record["description"] = facts["description"] or facts["amendment_author"]
+    if not record.get("bill_id"):
+        for k in ("bill_id", "legislation_type", "legislation_number"):
+            record[k] = facts[k]
+    record["members"] = [dict(m, voteParty=facts["parties"].get(m.get("bioguideID"), m.get("voteParty", "")))
+                         for m in record.get("members", [])]
+    return record, "with"
+
+
+# ===================================================================
 # Senate Votes: Senate.gov XML (all congresses)
 # ===================================================================
 
@@ -632,7 +871,17 @@ def download_senate_votes(xml_session, congress, out_dir):
     log.info(f"  Downloading Senate votes from XML for congress {congress}...")
     downloaded = 0
     skipped = 0
+    try:
+        downloaded, skipped = _download_senate_sessions(xml_session, congress, out_dir)
+    except SenateStop:
+        pass            # logged once by _senate_stop; the leg ends for this run, the House half goes on
+    log.info(f"  Senate {congress}: {downloaded} downloaded, {skipped} already cached")
+    return downloaded
 
+
+def _download_senate_sessions(xml_session, congress, out_dir):
+    downloaded = 0
+    skipped = 0
     for session in (1, 2):
         # Get list of vote numbers for this session
         vote_numbers = get_senate_vote_list(xml_session, congress, session)
@@ -671,8 +920,7 @@ def download_senate_votes(xml_session, congress, out_dir):
             if downloaded % 100 == 0 and downloaded > 0:
                 log.info(f"  Senate {congress} session {session}: {downloaded} downloaded so far...")
 
-    log.info(f"  Senate {congress}: {downloaded} downloaded, {skipped} already cached")
-    return downloaded
+    return downloaded, skipped
 
 
 # ===================================================================
@@ -693,6 +941,7 @@ def download_congress_votes(api_session, xml_session, congress):
     if congress >= 118:
         # Use Congress.gov API (has member-level data)
         total += download_house_votes_api(api_session, congress, house_dir)
+        download_clerk_facts(xml_session, congress, house_dir)
     else:
         # Fall back to House Clerk XML
         total += download_house_votes_xml(xml_session, congress, house_dir)
@@ -700,6 +949,9 @@ def download_congress_votes(api_session, xml_session, congress):
     # Senate votes (always use Senate.gov XML), unless the weekly paused the site (--skip-senate, decisions_log §770)
     if SKIP_SENATE:
         log.info(f"  Senate votes for congress {congress} skipped (--skip-senate): www.senate.gov is not contacted")
+    elif SENATE_STOP:
+        log.info(f"  Senate votes for congress {congress} skipped: the Senate leg stopped earlier this run "
+                 f"({SENATE_STOP}); www.senate.gov is not contacted")
     else:
         total += download_senate_votes(xml_session, congress, senate_dir)
 
@@ -786,6 +1038,7 @@ def build_database():
     batch_votes = []
     batch_members = []
     BATCH_SIZE = 500
+    clerk = {"with": 0, "without": 0}
 
     for filepath in vote_files:
         try:
@@ -794,6 +1047,9 @@ def build_database():
         except (json.JSONDecodeError, OSError) as e:
             log.warning(f"  Skipping {filepath}: {e}")
             continue
+        record, state = with_clerk_facts(record)
+        if state:
+            clerk[state] += 1
 
         congress = record.get("congress")
         chamber = record.get("chamber")
@@ -871,6 +1127,8 @@ def build_database():
     conn.commit()
     conn.close()
 
+    log.info(f"House votes from the API: {clerk['with']} with the Clerk's file, {clerk['without']} without "
+             "(description left blank)")
     log.info(f"Database build complete: {vote_count} votes, {member_count} member votes")
     log.info(f"Database: {DB_PATH}")
 
@@ -976,7 +1234,10 @@ def main():
     if PAGE_FAILURES:
         shown = "; ".join(PAGE_FAILURES[:10]) + ("; ..." if len(PAGE_FAILURES) > 10 else "")
         log.error(f"{len(PAGE_FAILURES)} Senate vote page fetch(es) failed: {shown}; exit 1")
-    if LIST_FAILURES or PAGE_FAILURES:
+    if CLERK_FAILURES:
+        shown = "; ".join(CLERK_FAILURES[:10]) + ("; ..." if len(CLERK_FAILURES) > 10 else "")
+        log.error(f"{len(CLERK_FAILURES)} House Clerk file(s) failed: {shown}; exit 1")
+    if LIST_FAILURES or PAGE_FAILURES or CLERK_FAILURES:
         sys.exit(1)
 
 

@@ -411,12 +411,12 @@ Dates are as filed. A small number of older House PTR rows (scanned-PDF era, ~20
 
 #### `lobbying_filings` -- 1,934,917 rows
 
-Senate LDA filings (LD-1 registrations, LD-2 quarterly activity reports, LD-203 contribution reports), 1999--present.
+Senate LDA filings, 1999--present: LD-1 registrations and LD-2 activity reports (twice a year through 2007, quarterly since 2008). LD-203 contribution reports are in `lobbying_contributions` and `lobbying_no_contribution_reports`.
 
 | Column | Type | Description |
 |--------|------|-------------|
 | `filing_uuid` | TEXT PK | Unique filing ID |
-| `filing_type` | TEXT | Filing type code — `Q1`/`Q2`/`Q3`/`Q4` quarterly LD-2, `1A`/`2A`/`3A`/`4A` amendments, `1T`/`2T` terminations, `RR`/`RA` LD-1, `MM`/`YY`/`YYY` LD-203 |
+| `filing_type` | TEXT | Filing type code — `Q1`/`Q2`/`Q3`/`Q4` quarterly LD-2, `1A`/`2A`/`3A`/`4A` amendments, `1T`/`2T` terminations, `RR`/`RA` LD-1; codes starting `M` (mid-year) or `Y` (year-end) half-yearly LD-2 |
 | `registrant_name` | TEXT | Lobbying firm or self-filing org |
 | `client_name` | TEXT | Client being represented |
 | `filing_year` | INTEGER | Year |
@@ -425,7 +425,7 @@ Senate LDA filings (LD-1 registrations, LD-2 quarterly activity reports, LD-203 
 | `expense_amount` | REAL | Lobbying expenses (in-house lobbyist filings). XOR-populated with `income_amount` |
 | `is_no_activity` / `is_termination` | INTEGER | Boolean flags |
 
-**For "lobbying spending" aggregations:** filter to LD-2 quarterly activity reports: `WHERE filing_type GLOB '[1234Q]*'`. To include LD-203 contribution reports (different semantic — individual lobbyist contribution disclosures), remove the filter.
+**For "lobbying spending" aggregations:** filter to LD-2 quarterly activity reports: `WHERE filing_type GLOB '[1234Q]*'`. DataDawn's own totals do the same. Quarterly reports began in 2008; before that the same reports were filed twice a year (`filing_type GLOB '[MY]*'`), and those aren't in our totals.
 
 **Schema change 2026-05-22 (S-C1 fix):** Previously, `lobbying_filings` had `amount_reported` (COALESCE of income+expense) and `lobbying_activities` had `income_amount`/`expense_amount` columns that replicated the filing-level value across activity rows. SUMs against the activity table inflated by 2-3x. Both column sets were redesigned: amounts now live only on `lobbying_filings`, separated into `income_amount` and `expense_amount`.
 
@@ -778,7 +778,7 @@ Maps FEC candidate IDs to bioguide IDs for Congress member linkage.
 
 #### `spending_awards` -- 863,632 rows
 
-Federal grants and contracts from USAspending.gov (20 agencies, FY2017--2026).
+Federal grants and contracts from USAspending.gov (15 agencies, FY2017--2027). For three departments it holds one agency only: the Food and Drug Administration for Health and Human Services, the Animal and Plant Health Inspection Service for Agriculture, and the Fish and Wildlife Service for the Interior.
 
 | Column | Type | Description |
 |--------|------|-------------|
@@ -1035,6 +1035,10 @@ Organizations that both testified at committee hearings and were lobbying client
 | `first_hearing` | TEXT | Date of first hearing |
 | `last_hearing` | TEXT | Date of last hearing |
 | `lobby_issues` | TEXT | Lobbying issue codes |
+
+#### `fara_hearing_overlap`
+
+Foreign-agent registrants whose name is also a witness's organization at a hearing. A match by name; most of these hearings took place before or after the registration, so compare the dates.
 
 #### `commenter_lobby_overlap` -- varies
 
@@ -1349,7 +1353,7 @@ All scripts: retry up to 3-5 times with exponential backoff on server errors. Gr
 
 1. **Comment details in progress** -- 42K of 3.7M downloaded. Full text requires per-comment API calls at ~780 req/hr.
 2. **FDA comments incomplete** -- Only through 2022. 2023-2026 missing (~400K-800K estimated).
-3. **House PTR parsing** -- ~30% of House PTR PDFs are scanned images (mostly pre-2017). Filing indexes available for all.
+3. **House PTR parsing** -- ~29% of House PTR PDFs are scanned images (2,469 of 8,509 for 2014 to 2026-12-18; 1,393 of them from 2017 on), and their trades are not here. Filing indexes available for all.
 4. **EPA truncation** -- One day (2020-12-30) still exceeds daily API cap; ~144 comments missing.
 5. **Submitter name parsing** -- Regex-based, ~62% coverage. Organization detection is heuristic.
 6. **5 agencies only** -- Dockets/documents/comments cover EPA, FDA, USDA, FWS, APHIS. Federal Register covers all 444 agencies.

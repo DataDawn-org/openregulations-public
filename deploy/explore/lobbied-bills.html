@@ -604,6 +604,7 @@
     <div class="search-header">
         <h1>Most Lobbied Bills</h1>
         <p>Which bills attract the most lobbying activity? Bill references extracted from 3.5M lobbying activity reports and matched to legislation records.</p>
+        <p>In our check of 450 links, 94 in 100 pointed to the right bill. Most of the wrong ones should point to an earlier Congress's bill with the same number, because bill numbers restart every two years.</p>
     </div>
 
     <div class="stats-bar" id="statsBar">
@@ -825,7 +826,7 @@
                 const extraCount = issueCodes.length - 8;
 
                 html += `
-                    <div class="result-card" onclick="openDetail('${esc(sqlEsc(r.bill_id))}')">
+                    <div class="result-card" onclick="openDetail('${jsAttr(r.bill_id)}')">
                         <div class="card-header">
                             <div class="card-title">${esc(r.bill_title) || esc(r.bill_id)}</div>
                             <div class="card-badges">
@@ -948,7 +949,7 @@
 
                 html += '<div class="section-title">Explore This Bill</div>';
                 html += '<div style="display:flex;flex-wrap:wrap;gap:0.75rem;margin-top:0.5rem">';
-                if (cgUrl) html += `<a class="cross-link" href="${cgUrl}" target="_blank" rel="noopener">View on Congress.gov &rarr;</a>`;
+                if (cgUrl) html += `<a class="cross-link" href="${esc(cgUrl)}" target="_blank" rel="noopener">View on Congress.gov &rarr;</a>`;
                 html += `<a class="cross-link" href="/explore/legislation.html?q=${encodeURIComponent(r.bill_id)}">Legislation Explorer &rarr;</a>`;
                 html += `<a class="cross-link" href="/explore/lobbying.html?q=${encodeURIComponent(r.bill_id)}">Lobbying Explorer &rarr;</a>`;
                 html += '</div>';

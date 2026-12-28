@@ -897,7 +897,7 @@
                 const extraCount = r.lobby_issues ? r.lobby_issues.split(',').length - 8 : 0;
 
                 html += `
-                    <div class="result-card" onclick="openDetail('${esc(sqlEsc(r.organization))}')">
+                    <div class="result-card" onclick="openDetail('${jsAttr(r.organization)}')">
                         <div class="card-header">
                             <div class="card-title">${esc(r.organization)}</div>
                             <div class="card-badges">

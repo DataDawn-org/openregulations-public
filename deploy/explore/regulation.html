@@ -700,7 +700,7 @@
         .empty-state { text-align: center; padding: 4rem 2rem; }
         .empty-state .empty-icon { font-size: 3rem; margin-bottom: 1rem; opacity: 0.3; }
         .empty-state p { color: var(--text-muted); font-size: 0.95rem; font-weight: 300; }
-        .empty-state .hint { font-family: 'IBM Plex Mono', monospace; font-size: 0.75rem; color: var(--text-muted); margin-top: 1rem; opacity: 0.6; }
+        .empty-state .hint { font-family: 'IBM Plex Mono', monospace; font-size: 0.75rem; color: var(--text-muted); margin-top: 1rem; }
 
         .pagination {
             display: flex;
@@ -838,7 +838,7 @@
             <div class="empty-state">
                 <div class="empty-icon">&#9670;</div>
                 <p>Search federal regulations, dockets, and public comments</p>
-                <div class="hint">Full-text search across 3M+ public comments and 993K+ Federal Register documents</div>
+                <div class="hint">Full-text search across 26M+ public comments and 1M+ Federal Register documents</div>
                 <div class="examples">
                     <span class="example-chip" data-query="endangered species">endangered species</span>
                     <span class="example-chip" data-query="clean water">clean water</span>
@@ -926,10 +926,10 @@
 
         async function queryOpen(sql) {
             const url = `${API_OPEN}.json?sql=${encodeURIComponent(sql)}&_shape=objects`;
-            const resp = await fetch(url);
+            const resp = await fetch(url).catch(e => { throw queryError(e.message); });
             if (!resp.ok) {
                 const err = await resp.json().catch(() => ({}));
-                throw new Error(err.error || `HTTP ${resp.status}`);
+                throw queryError(err.error || `HTTP ${resp.status}`);
             }
             const data = await resp.json();
             return data.rows || [];
@@ -1143,12 +1143,13 @@
                 if (display.length === 0) {
                     const msg = currentTab === 'open'
                         ? 'No documents currently open for comment'
+                        : currentTab === 'agencies' ? `"${esc(currentQuery)}" isn't among the ${AGENCY_LIST.length} agencies listed here`
                         : `No results for "${esc(currentQuery)}"`;
                     resultsDiv.innerHTML = `
                         <div class="empty-state">
                             <div class="empty-icon">&empty;</div>
                             <p>${msg}</p>
-                            <div class="hint">Try different search terms or switch tabs</div>
+                            <div class="hint">${currentTab === 'agencies' ? 'We hold dockets of more agencies than this list shows. Search for them by topic on the Dockets tab.' : 'Try different search terms or switch tabs'}</div>
                         </div>`;
                     statusDiv.textContent = '0 results';
                     return;
@@ -1297,55 +1298,43 @@
             return { rows, totalCount };
         }
 
-        // Map spending agency names to Regs.gov codes (for agencies with regulatory data)
-        const AGENCY_REGS_MAP = {
-            'Environmental Protection Agency': 'EPA',
-            'Department of Health and Human Services': 'FDA',
-            'Department of the Interior': 'FWS',
-            'Department of Agriculture': 'APHIS',
-            'Department of Energy': 'DOE',
-            'Securities and Exchange Commission': 'SEC',
-            'Department of Transportation': 'FAA',
-            'Department of Commerce': 'NOAA',
-            'Federal Communications Commission': 'FCC',
-            'Nuclear Regulatory Commission': 'NRC',
-            'Department of Defense': 'DOD',
-            'Department of Labor': 'DOL',
-            'Department of Housing and Urban Development': 'HUD',
-            'Department of Education': 'ED',
-            'Department of Veterans Affairs': 'VA',
-        };
+        // The agencies of the Agencies tab: Regulations.gov code, name, id in our `agencies` table (Federal Register), department it is part of.
+        const AGENCY_LIST = [
+            { code: 'FDA', name: 'Food and Drug Administration', fr: 199, part: 'Health and Human Services' },
+            { code: 'FAA', name: 'Federal Aviation Administration', fr: 159, part: 'Transportation' },
+            { code: 'EPA', name: 'Environmental Protection Agency', fr: 145, part: '' },
+            { code: 'DOT', name: 'Department of Transportation', fr: 492, part: '' },
+            { code: 'CMS', name: 'Centers for Medicare & Medicaid Services', fr: 45, part: 'Health and Human Services' },
+            { code: 'FWS', name: 'Fish and Wildlife Service', fr: 197, part: 'the Interior' },
+            { code: 'NOAA', name: 'National Oceanic and Atmospheric Administration', fr: 361, part: 'Commerce' },
+            { code: 'DOD', name: 'Department of Defense', fr: 103, part: '' },
+            { code: 'APHIS', name: 'Animal and Plant Health Inspection Service', fr: 22, part: 'Agriculture' },
+            { code: 'USDA', name: 'Department of Agriculture', fr: 12, part: '' },
+            { code: 'BLM', name: 'Bureau of Land Management', fr: 275, part: 'the Interior' },
+            { code: 'DOE', name: 'Department of Energy', fr: 136, part: '' },
+            { code: 'NRC', name: 'Nuclear Regulatory Commission', fr: 383, part: '' },
+            { code: 'DOL', name: 'Department of Labor', fr: 271, part: '' },
+            { code: 'HUD', name: 'Department of Housing and Urban Development', fr: 228, part: '' },
+            { code: 'ED', name: 'Department of Education', fr: 126, part: '' },
+            { code: 'VA', name: 'Department of Veterans Affairs', fr: 520, part: '' },
+            { code: 'SEC', name: 'Securities and Exchange Commission', fr: 466, part: '' },
+            { code: 'FCC', name: 'Federal Communications Commission', fr: 161, part: '' },
+        ];
+
+        // Every word typed must begin a word of the agency's code, name or department: "epa" finds the EPA, not every Department.
+        function agencyMatches(a, words) {
+            const own = `${a.code} ${a.name} ${a.part ? 'Department ' + a.part : ''}`.toLowerCase().split(/[^a-z0-9]+/);
+            return words.every(w => own.some(o => o.startsWith(w)));
+        }
 
         async function searchAgencies(q) {
-            if (!q) {
-                // Use pre-computed summary table for browsing (~instant vs ~7s)
-                const rows = await query(`
-                    SELECT name, award_count, total_spending, sub_count
-                    FROM spending_agency_summary
-                    ORDER BY total_spending DESC
-                    LIMIT ${PAGE_SIZE + 1} OFFSET ${currentOffset}
-                `);
-                const totalCount = await queryCount(`SELECT COUNT(*) FROM spending_agency_summary`);
-                return { rows, totalCount };
-            }
-            const baseFrom = `
-                FROM spending_awards s
-                WHERE s.agency LIKE '%${q}%' OR s.sub_agency LIKE '%${q}%'
-                GROUP BY s.agency
-            `;
-            const dataSql = `
-                SELECT s.agency AS name,
-                    COUNT(*) AS award_count,
-                    CAST(SUM(s.award_amount) AS INTEGER) AS total_spending,
-                    COUNT(DISTINCT s.sub_agency) AS sub_count
-                ${baseFrom}
-                ORDER BY total_spending DESC
-                LIMIT ${PAGE_SIZE + 1} OFFSET ${currentOffset}
-            `;
-            // Count distinct agencies that match (the GROUP BY is what we're counting)
-            const countSql = `SELECT COUNT(DISTINCT s.agency) FROM spending_awards s WHERE s.agency LIKE '%${q}%' OR s.sub_agency LIKE '%${q}%'`;
-            const [rows, totalCount] = await Promise.all([query(dataSql), queryCount(countSql)]);
-            return { rows, totalCount };
+            const words = q.toLowerCase().split(/[^a-z0-9]+/).filter(w => w && !['of', 'the', 'and', 'for', 'u', 's', 'us'].includes(w));
+            const found = q && !words.length ? [] : AGENCY_LIST.filter(a => agencyMatches(a, words));
+            if (!found.length) return { rows: [], totalCount: 0 };
+            const counts = await query(`SELECT agency_id, COUNT(*) AS n FROM dockets WHERE agency_id IN (${found.map(a => `'${a.code}'`).join(',')}) GROUP BY agency_id`);
+            const held = Object.fromEntries(counts.map(c => [c.agency_id, c.n]));
+            const rows = found.map(a => ({ ...a, dockets: held[a.code] || 0 })).sort((a, b) => b.dockets - a.dockets);
+            return { rows: rows.slice(currentOffset, currentOffset + PAGE_SIZE + 1), totalCount: rows.length };
         }
 
         async function searchExecutiveOrders(q) {
@@ -1377,7 +1366,7 @@
 
         function renderDocketCard(r) {
             return `
-                <div class="result-card" onclick="openDocket('${esc(r.id)}')">
+                <div class="result-card" onclick="openDocket('${jsAttr(r.id)}')">
                     <div class="card-header">
                         <div class="card-title">${esc(truncate(r.title, 200))}</div>
                         <span class="agency-badge">${esc(r.agency_id)}</span>
@@ -1396,22 +1385,22 @@
             return `
                 <div class="result-card">
                     <div class="card-header">
-                        <div class="card-title">${r.html_url ? '<a class="doc-link" href="' + esc(r.html_url) + '" target="_blank" rel="noopener">' + esc(truncate(r.title, 200)) + '</a>' : esc(truncate(r.title, 200))}</div>
+                        <div class="card-title">${r.html_url ? '<a class="doc-link" href="' + esc(safeUrl(r.html_url)) + '" target="_blank" rel="noopener">' + esc(truncate(r.title, 200)) + '</a>' : esc(truncate(r.title, 200))}</div>
                         ${docTypeBadge(r.type)}
                     </div>
                     ${r.abstract ? '<div class="card-excerpt">' + esc(truncate(r.abstract, 250)) + '</div>' : ''}
                     <div class="card-meta">
                         <span class="meta-item">${esc(r.publication_date)}</span>
                         <span class="meta-item">${esc(truncate(r.agency_names, 60))}</span>
-                        ${r.html_url ? '<a class="source-link" href="' + esc(r.html_url) + '" target="_blank" rel="noopener">Federal Register &rarr;</a>' : ''}
-                        ${r.pdf_url ? '<a class="source-link" href="' + esc(r.pdf_url) + '" target="_blank" rel="noopener">PDF &rarr;</a>' : ''}
+                        ${r.html_url ? '<a class="source-link" href="' + esc(safeUrl(r.html_url)) + '" target="_blank" rel="noopener">Federal Register &rarr;</a>' : ''}
+                        ${r.pdf_url ? '<a class="source-link" href="' + esc(safeUrl(r.pdf_url)) + '" target="_blank" rel="noopener">PDF &rarr;</a>' : ''}
                     </div>
                 </div>`;
         }
 
         function renderCommentCard(r) {
             return `
-                <div class="result-card" onclick="openComment('${esc(r.id)}')">
+                <div class="result-card" onclick="openComment('${jsAttr(r.id)}')">
                     <div class="card-header">
                         <div class="card-title">${esc(truncate(r.title || 'Comment by ' + (r.submitter_name || 'Anonymous'), 200))}</div>
                         <span class="agency-badge">${esc(r.agency_id)}</span>
@@ -1429,7 +1418,7 @@
         function renderOpenCard(r) {
             const urgent = r.days_left <= 7;
             return `
-                <div class="result-card" onclick="openDocket('${esc(r.docket_id)}')">
+                <div class="result-card" onclick="openDocket('${jsAttr(r.docket_id)}')">
                     <div class="card-header">
                         <div class="card-title">${esc(truncate(r.title, 200))}</div>
                         <span class="type-badge open">${r.days_left} days left</span>
@@ -1580,7 +1569,7 @@
                     topSponsors.forEach((sp, i) => {
                         const pl = sp.party === 'Republican' ? 'party-r' : sp.party === 'Democrat' ? 'party-d' : 'party-i';
                         const letter = sp.party === 'Republican' ? 'R' : sp.party === 'Democrat' ? 'D' : 'I';
-                        html += `<div class="top-item" onclick="window.open('/explore/member.html?member=${encodeURIComponent(sp.bioguide_id)}','_blank')">
+                        html += `<div class="top-item" onclick="window.open('/explore/member.html?member=${jsAttr(encodeURIComponent(sp.bioguide_id))}','_blank')">
                             <span class="top-rank">${i + 1}</span>
                             <div class="top-info">
                                 <div class="top-name"><span class="party-badge ${pl}">${letter}</span> ${esc(sp.full_name)} <span style="color:var(--text-muted);font-size:0.7rem;">${esc(sp.state)}</span></div>
@@ -1668,9 +1657,9 @@
                 html += `<div class="agency-category-label">${cat.label}</div>`;
                 html += '<div class="agency-grid">';
                 for (const a of cat.agencies) {
-                    const safeName = Object.entries(AGENCY_REGS_MAP).find(([,v]) => v === a.code)?.[0] || a.name;
+                    const own = AGENCY_LIST.find(x => x.code === a.code);
                     html += `
-                        <div class="agency-chip" onclick="openAgency('${jsAttr(safeName)}', '${jsAttr(a.code)}')">
+                        <div class="agency-chip" onclick="openAgency('${jsAttr(own ? own.name : a.name)}', '${jsAttr(a.code)}')">
                             <span class="chip-code">${a.code}</span>
                             <div class="chip-info">
                                 <span class="chip-name">${a.name}</span>
@@ -1686,18 +1675,15 @@
         }
 
         function renderAgencyCard(r) {
-            const regsCode = AGENCY_REGS_MAP[r.name] || '';
-            const safeName = jsAttr(r.name);
             return `
-                <div class="result-card" onclick="openAgency('${safeName}', '${jsAttr(regsCode)}')">
+                <div class="result-card" onclick="openAgency('${jsAttr(r.name)}', '${jsAttr(r.code)}')">
                     <div class="card-header">
                         <div class="card-title">${esc(r.name)}</div>
-                        ${regsCode ? '<span class="agency-badge">' + esc(regsCode) + '</span>' : ''}
+                        <span class="agency-badge">${esc(r.code)}</span>
                     </div>
                     <div class="card-meta">
-                        <!-- STAGED-REMOVED 2026-06-29: per-agency "awards" + "$ spending" meta off (false-completeness; thin spending_awards). Restore from scratchpad backup. -->
-                        <span class="meta-item"><span>${r.sub_count}</span> sub-agencies</span>
-                        ${regsCode ? '<span class="meta-item" style="color:var(--dawn-amber);">Has regulation data</span>' : ''}
+                        ${r.part ? '<span class="meta-item">Part of the Department of ' + esc(r.part) + '</span>' : ''}
+                        <span class="meta-item"><span>${formatNumber(r.dockets)}</span> dockets</span>
                     </div>
                 </div>`;
         }
@@ -1707,13 +1693,13 @@
             return `
                 <div class="result-card">
                     <div class="card-header">
-                        <div class="card-title">${r.html_url ? '<a class="doc-link" href="' + esc(r.html_url) + '" target="_blank" rel="noopener">' + esc(truncate(r.title, 200)) + '</a>' : esc(truncate(r.title, 200))}</div>
+                        <div class="card-title">${r.html_url ? '<a class="doc-link" href="' + esc(safeUrl(r.html_url)) + '" target="_blank" rel="noopener">' + esc(truncate(r.title, 200)) + '</a>' : esc(truncate(r.title, 200))}</div>
                         <span class="type-badge ${isEO ? 'rule' : 'notice'}">${isEO ? 'EO ' + (r.executive_order_number || '') : 'Proclamation'}</span>
                     </div>
                     <div class="card-meta">
                         <span class="meta-item">Signed ${esc(r.signing_date || '?')}</span>
                         <span class="meta-item">Published ${esc(r.publication_date || '?')}</span>
-                        ${r.html_url ? '<a class="source-link" href="' + esc(r.html_url) + '" target="_blank" rel="noopener">Federal Register &rarr;</a>' : ''}
+                        ${r.html_url ? '<a class="source-link" href="' + esc(safeUrl(r.html_url)) + '" target="_blank" rel="noopener">Federal Register &rarr;</a>' : ''}
                     </div>
                     ${r.abstract ? '<div class="card-excerpt">' + esc(truncate(r.abstract, 300)) + '</div>' : ''}
                 </div>`;
@@ -1722,6 +1708,9 @@
         // Agency detail — takes agency name + optional regs_code
         async function openAgency(agencyName, regsCode) {
             if (!agencyName) return;
+            // An address may name an agency without its code, or by its department's name in the old list
+            const known = AGENCY_LIST.find(a => a.code === regsCode) || (regsCode ? null : AGENCY_LIST.find(a => a.name.toLowerCase() === agencyName.toLowerCase()));
+            if (known) { agencyName = known.name; regsCode = known.code; }
 
             detailOverlay.classList.add('visible');
             detailPanel.classList.add('visible');
@@ -1729,37 +1718,10 @@
             detailContent.innerHTML = '';
 
             try {
-                const safeName = agencyName.replace(/'/g, "''");
                 const aid = (regsCode || '').replace(/'/g, "''");
 
-                // Always fetch spending + FR data; conditionally fetch Regs.gov data
                 const promises = [
-                    query(`
-                        SELECT sub_agency, award_category,
-                            COUNT(*) AS award_count,
-                            CAST(SUM(award_amount) AS INTEGER) AS total_amount
-                        FROM spending_awards
-                        WHERE agency = '${safeName}'
-                        GROUP BY sub_agency
-                        ORDER BY total_amount DESC
-                        LIMIT 20
-                    `),
-                    query(`
-                        SELECT recipient_name,
-                            COUNT(*) AS award_count,
-                            CAST(SUM(award_amount) AS INTEGER) AS total_amount
-                        FROM spending_awards
-                        WHERE agency = '${safeName}'
-                        GROUP BY recipient_name
-                        ORDER BY total_amount DESC
-                        LIMIT 20
-                    `),
-                    query(`
-                        SELECT COUNT(*) AS cnt FROM spending_awards WHERE agency = '${safeName}'
-                    `),
-                    query(`
-                        SELECT COUNT(*) AS cnt FROM federal_register WHERE agency_names LIKE '%${safeName.replace(/Department of the /,'').replace(/Department of /,'').split(' ')[0]}%'
-                    `)
+                    known ? query(`SELECT COUNT(*) AS cnt FROM federal_register_agencies WHERE agency_id = ${known.fr}`) : Promise.resolve([])
                 ];
 
                 // If this agency has Regs.gov data, also fetch regulatory stats
@@ -1772,13 +1734,12 @@
                                 (SELECT COUNT(*) FROM comments WHERE agency_id = '${aid}') AS comment_count
                         `),
                         query(`
-                            SELECT d.id, d.title, d.docket_type,
-                                (SELECT COUNT(*) FROM comments WHERE docket_id = d.id) AS comment_count,
-                                (SELECT COUNT(*) FROM documents WHERE docket_id = d.id) AS doc_count
-                            FROM dockets d
-                            WHERE d.agency_id = '${aid}'
-                            ORDER BY d.id DESC
-                            LIMIT 20
+                            SELECT d.id, d.title, substr(x.last_date, 1, 10) AS last_date, x.doc_count,
+                                (SELECT COUNT(*) FROM comments WHERE docket_id = d.id) AS comment_count
+                            FROM (SELECT docket_id, MAX(posted_date) AS last_date, COUNT(*) AS doc_count FROM documents
+                                  WHERE agency_id = '${aid}' AND docket_id NOT LIKE '%FRDOC%' GROUP BY docket_id ORDER BY last_date DESC, docket_id DESC LIMIT 20) x
+                            JOIN dockets d ON d.id = x.docket_id
+                            ORDER BY x.last_date DESC, d.id DESC
                         `),
                         queryOpen(`
                             SELECT id, title, comment_end_date, comment_end_datetime, docket_id,
@@ -1792,12 +1753,11 @@
                 }
 
                 const results = await Promise.all(promises);
-                const [subAgencies, topRecipients, spendingCount, frCount] = results;
-                const regsStats = aid ? results[4] : null;
-                const recentDockets = aid ? results[5] : [];
-                const openDocs = aid ? results[6] : [];
+                const frCount = results[0];
+                const regsStats = aid ? results[1] : null;
+                const recentDockets = aid ? results[2] : [];
+                const openDocs = aid ? results[3] : [];
 
-                const totalSpending = subAgencies.reduce((s, r) => s + (r.total_amount || 0), 0);
                 const rs = regsStats ? regsStats[0] || {} : {};
 
                 const regsGovUrl = aid ? 'https://www.regulations.gov/search?filter=' + encodeURIComponent(aid) : '';
@@ -1808,17 +1768,11 @@
                 `;
 
                 let html = '<div class="stat-grid">';
-                /* STAGED-REMOVED 2026-06-29 — federal spending off public surfaces (false-completeness: agency totals are SUM(award_amount) over the thin spending_awards table, ~34% captured + ceiling-not-outlay). Uncomment to restore:
-                html += `<div class="stat-box"><div class="num">${formatMoney(totalSpending)}</div><div class="label">Total Spending</div></div>`;
-                html += `<div class="stat-box"><div class="num">${formatNumber((spendingCount[0]||{}).cnt)}</div><div class="label">Awards</div></div>`;
-                */
-                html += `<div class="stat-box"><div class="num">${formatNumber((frCount[0]||{}).cnt)}</div><div class="label">FR Docs</div></div>`;
+                if (known) html += `<div class="stat-box"><div class="num">${formatNumber((frCount[0]||{}).cnt)}</div><div class="label">FR Docs</div></div>`;
                 if (aid) {
                     html += `<div class="stat-box"><div class="num">${formatNumber(rs.docket_count)}</div><div class="label">Dockets</div></div>`;
                     html += `<div class="stat-box"><div class="num">${formatNumber(rs.doc_count)}</div><div class="label">Reg Docs</div></div>`;
                     html += `<div class="stat-box"><div class="num">${formatNumber(rs.comment_count)}</div><div class="label">Comments held (floor)</div></div>`;
-                } else {
-                    html += `<div class="stat-box"><div class="num">${subAgencies.length}</div><div class="label">Sub-agencies</div></div>`;
                 }
                 html += '</div>';
 
@@ -1826,7 +1780,7 @@
                 if (openDocs.length > 0) {
                     html += `<div class="section-title" style="color:var(--dawn-amber);">Open for Comment (${openDocs.length})</div>`;
                     openDocs.forEach(d => {
-                        html += `<div class="result-card" onclick="openDocket('${esc(d.docket_id)}')" style="margin-bottom:0.5rem;">
+                        html += `<div class="result-card" onclick="openDocket('${jsAttr(d.docket_id)}')" style="margin-bottom:0.5rem;">
                             <div class="card-title" style="font-size:0.85rem;">${esc(truncate(d.title, 150))}</div>
                             <div class="card-meta"><span class="type-badge open">${d.days_left} days left</span></div>
                         </div>`;
@@ -1838,45 +1792,11 @@
                     html += `<div class="section-title">Recent Dockets (${recentDockets.length})</div>`;
                     html += '<div class="top-list">';
                     recentDockets.forEach(d => {
-                        html += `<div class="top-item" onclick="openDocket('${esc(d.id)}')">
+                        html += `<div class="top-item" onclick="openDocket('${jsAttr(d.id)}')">
                             <div class="top-info">
                                 <div class="top-name">${esc(truncate(d.title, 100))}</div>
-                                <div class="top-meta">${esc(d.id)} &middot; ${formatNumber(d.comment_count)} comments held &middot; ${formatNumber(d.doc_count)} docs</div>
+                                <div class="top-meta">${esc(d.id)} &middot; latest document we hold: ${esc(d.last_date)} &middot; ${formatNumber(d.comment_count)} comments held &middot; ${formatNumber(d.doc_count)} docs</div>
                             </div>
-                        </div>`;
-                    });
-                    html += '</div>';
-                }
-
-                // Sub-agencies by spending
-                if (false /* STAGED-REMOVED 2026-06-29 — agency spending leaderboard off (false-completeness; thin spending_awards). Remove "false && " to restore. */ && subAgencies.length > 1) {
-                    html += `<div class="section-title">Sub-agencies by Spending</div>`;
-                    html += '<div class="top-list">';
-                    subAgencies.forEach((sa, i) => {
-                        html += `<div class="top-item">
-                            <span class="top-rank">${i + 1}</span>
-                            <div class="top-info">
-                                <div class="top-name">${esc(sa.sub_agency || agencyName)}</div>
-                                <div class="top-meta">${formatNumber(sa.award_count)} awards</div>
-                            </div>
-                            <span class="money-badge">${formatMoney(sa.total_amount)}</span>
-                        </div>`;
-                    });
-                    html += '</div>';
-                }
-
-                // Top spending recipients
-                if (false /* STAGED-REMOVED 2026-06-29 — agency spending leaderboard off (false-completeness; thin spending_awards). Remove "false && " to restore. */ && topRecipients.length > 0) {
-                    html += '<div class="section-title">Top Spending Recipients</div>';
-                    html += '<div class="top-list">';
-                    topRecipients.forEach((sp, i) => {
-                        html += `<div class="top-item">
-                            <span class="top-rank">${i + 1}</span>
-                            <div class="top-info">
-                                <div class="top-name">${esc(sp.recipient_name)}</div>
-                                <div class="top-meta">${formatNumber(sp.award_count)} awards</div>
-                            </div>
-                            <span class="money-badge">${formatMoney(sp.total_amount)}</span>
                         </div>`;
                     });
                     html += '</div>';
@@ -1991,13 +1911,13 @@
                     frDocs.forEach(fr => {
                         html += `<div class="result-card" style="margin-bottom:0.5rem;">
                             <div class="card-header">
-                                <div class="card-title" style="font-size:0.85rem;">${fr.html_url ? '<a class="doc-link" href="' + esc(fr.html_url) + '" target="_blank" rel="noopener">' + esc(truncate(fr.title, 150)) + '</a>' : esc(truncate(fr.title, 150))}</div>
+                                <div class="card-title" style="font-size:0.85rem;">${fr.html_url ? '<a class="doc-link" href="' + esc(safeUrl(fr.html_url)) + '" target="_blank" rel="noopener">' + esc(truncate(fr.title, 150)) + '</a>' : esc(truncate(fr.title, 150))}</div>
                                 ${docTypeBadge(fr.type)}
                             </div>
                             <div class="card-meta">
                                 <span class="meta-item">Published ${esc(fr.publication_date || '?')}</span>
-                                ${fr.html_url ? '<a class="source-link" href="' + esc(fr.html_url) + '" target="_blank" rel="noopener">Federal Register &rarr;</a>' : ''}
-                                ${fr.pdf_url ? '<a class="source-link" href="' + esc(fr.pdf_url) + '" target="_blank" rel="noopener">PDF &rarr;</a>' : ''}
+                                ${fr.html_url ? '<a class="source-link" href="' + esc(safeUrl(fr.html_url)) + '" target="_blank" rel="noopener">Federal Register &rarr;</a>' : ''}
+                                ${fr.pdf_url ? '<a class="source-link" href="' + esc(safeUrl(fr.pdf_url)) + '" target="_blank" rel="noopener">PDF &rarr;</a>' : ''}
                             </div>
                             ${fr.abstract ? '<div class="card-excerpt">' + esc(truncate(fr.abstract, 250)) + '</div>' : ''}
                         </div>`;
@@ -2021,7 +1941,7 @@
                         </li>
                     `).join('');
                     html += '</ul>';
-                    if (docHasMore) html += `<button class="load-more-btn" onclick="loadMoreDocs('${esc(did)}', 50)">Load more documents</button>`;
+                    if (docHasMore) html += `<button class="load-more-btn" onclick="loadMoreDocs('${jsAttr(did)}', 50)">Load more documents</button>`;
                 }
 
                 // Cross-links
@@ -2113,18 +2033,38 @@
         window.loadDetailComments = async function(did, offset) {
             const container = document.getElementById('detailComments');
             if (!container) return;
+            try { await showDetailComments(container, did, offset); }
+            catch (e) {   // never a blank list: the server stops a slow query, and a reader must be told
+                console.warn('comment list failed:', e.message);
+                container.innerHTML = `<div class="section-title">Detailed Comments</div>
+                    <div class="hint" role="alert" style="margin-bottom:0.75rem;">This list couldn't load. Reload the page to try again.</div>`;
+                if (offset > 0) container.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }
+        };
+
+        async function showDetailComments(container, did, offset) {
             const didSafe = did.replace(/'/g, "''");
 
             if (coeAvailable === null) {
-                coeAvailable = (await queryCount(
+                const n = await queryCount(
                     `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='comment_org_entities'`
-                )) === 1;
+                );
+                if (n !== null) coeAvailable = n === 1;   // a failed check is asked again next time; this list goes unranked
             }
-            const T = textShape(await bulkTextAvailable());   // A.6 (§129/§130): either DB state
+            // bulkTextAvailable() answers "no" when its check FAILS, and remembers it. Without the bulk tables this list
+            // would be short or empty and look complete, so a "no" is asked again here, and a failure stops the list.
+            let bulk = await bulkTextAvailable();
+            if (!bulk) {
+                const n = await queryCount(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('comment_bodies','comment_texts')`);
+                if (n === null) throw new Error('could not check for the bulk text tables');
+                bulk = n === 2;
+            }
+            const T = textShape(bulk);   // A.6 (§129/§130): either DB state
+            const pickJoin = bulk ? `LEFT JOIN comment_details cd ON cd.id = c.id LEFT JOIN comment_bodies cb ON cb.id = c.id` : T.join;
             if (offset === 0) {
                 detailCommentsTotal = await queryCount(`
                     SELECT COUNT(*) FROM comments c
-                    ${T.join}
+                    ${pickJoin}
                     WHERE c.docket_id = '${didSafe}' AND ${T.present}
                 `);
             }
@@ -2132,28 +2072,36 @@
             const coeJoin = coeAvailable ? `
                 LEFT JOIN comment_org_entities coe
                   ON coe.name_key = UPPER(TRIM(COALESCE(NULLIF(TRIM(${T.col('organization')}),''), c.submitter_name)))` : '';
-            const coeRank = coeAvailable
-                ? `(coe.hub IS NOT NULL) DESC, (coe.entity_id IS NOT NULL) DESC,` : '';
+            const coeRank = coeAvailable ? `(coe.hub IS NOT NULL)` : '0', coeKnown = coeAvailable ? `(coe.entity_id IS NOT NULL)` : '0';
+            // Pick this page's rows first, WITHOUT their text, then fetch the text of those rows only. Reading every
+            // comment's text to sort a docket of 700,000 runs past the server's 10 s limit.
+            const hasText = bulk ? `(NULLIF(cd.comment_text, '') IS NOT NULL OR cb.body_sha256 IS NOT NULL)` : `(${T.text} IS NOT NULL)`;
 
             const rows = await query(`
+                WITH pick AS MATERIALIZED (
+                    SELECT c.rowid AS r, ${coeRank} AS hub, ${coeKnown} AS known, ${hasText} AS has_text, c.posted_date AS posted
+                    FROM comments c
+                    ${pickJoin}${coeJoin}
+                    WHERE c.docket_id = '${didSafe}' AND ${T.present}
+                    ORDER BY hub DESC, known DESC, has_text DESC, posted DESC, r
+                    LIMIT ${DETAIL_PAGE + 1} OFFSET ${offset}
+                )
                 SELECT c.id, c.title, c.submitter_name, c.posted_date,
                        ${T.text} AS comment_text, ${T.col('subtype')} AS subtype, ${T.col('organization')} AS organization,
                        ${T.col('city')} AS city, ${T.col('state_province')} AS state_province,
                        cd.attachment_count, cd.attachment_urls, ${T.src} AS text_source
-                FROM comments c
-                ${T.join}${coeJoin}
-                WHERE c.docket_id = '${didSafe}' AND ${T.present}
-                ORDER BY ${coeRank} (${T.text} IS NOT NULL) DESC, c.posted_date DESC
-                LIMIT ${DETAIL_PAGE + 1} OFFSET ${offset}
+                FROM pick JOIN comments c ON c.rowid = pick.r
+                ${T.join}
+                ORDER BY pick.hub DESC, pick.known DESC, pick.has_text DESC, pick.posted DESC, pick.r
             `);
             const more = rows.length > DETAIL_PAGE;
             const batch = rows.slice(0, DETAIL_PAGE);
             if (batch.length === 0 && offset === 0) { container.innerHTML = ''; return; }
 
             const total = detailCommentsTotal;
-            const rangeLabel = (total != null && total > DETAIL_PAGE)
-                ? `showing ${(offset + 1).toLocaleString()}&ndash;${(offset + batch.length).toLocaleString()} of ${total.toLocaleString()}`
-                : `${(total != null ? total : batch.length).toLocaleString()}`;
+            const shown = `showing ${(offset + 1).toLocaleString()}&ndash;${(offset + batch.length).toLocaleString()}`;
+            const rangeLabel = (total != null && total > DETAIL_PAGE) ? `${shown} of ${total.toLocaleString()}`
+                : (total == null && offset > 0) ? shown : formatResultCount(total, batch.length, more);   // "50+" when the count failed
 
             let html = `<div class="section-title">Detailed Comments (${rangeLabel})</div>`;
             if (coeAvailable) {
@@ -2162,7 +2110,7 @@
             batch.forEach(c => {
                 const loc = [c.city, c.state_province].filter(Boolean).join(', ');
                 const attUrls = c.attachment_urls ? JSON.parse(c.attachment_urls) : [];
-                html += `<div class="result-card" style="margin-bottom:0.5rem;" onclick="openComment('${esc(c.id)}')">
+                html += `<div class="result-card" style="margin-bottom:0.5rem;" onclick="openComment('${jsAttr(c.id)}')">
                     <div class="card-header">
                         <div class="card-title" style="font-size:0.85rem;">${esc(truncate(c.title || c.submitter_name || 'Comment', 200))}</div>
                         ${c.subtype ? '<span class="type-badge" style="font-size:0.6rem;">' + esc(c.subtype) + '</span>' : ''}
@@ -2175,21 +2123,21 @@
                         ${c.comment_text && c.text_source ? '<span class="meta-item" title="Which regulations.gov channel supplied the text">text: ' + esc(c.text_source) + '</span>' : ''}
                         <a class="source-link" href="https://www.regulations.gov/comment/${encodeURIComponent(c.id)}" target="_blank" rel="noopener" onclick="event.stopPropagation();">View on Regs.gov &rarr;</a>
                     </div>
-                    ${c.comment_text ? '<div class="card-excerpt" style="white-space:pre-wrap;">' + escComment(truncate(c.comment_text, 500)) + '</div>' : ''}
-                    ${attUrls.length > 0 ? '<div style="margin-top:0.5rem;">' + attUrls.slice(0, 3).map((u, i) => '<a class="source-link" href="' + esc(u) + '" target="_blank" rel="noopener" onclick="event.stopPropagation();">Attachment ' + (i+1) + ' &rarr;</a>').join(' ') + '</div>' : ''}
+                    ${c.comment_text ? '<div class="card-excerpt" style="white-space:pre-wrap;">' + escComment(c.comment_text, 500) + '</div>' : ''}
+                    ${attUrls.length > 0 ? '<div style="margin-top:0.5rem;">' + attUrls.slice(0, 3).map((u, i) => '<a class="source-link" href="' + esc(safeUrl(u)) + '" target="_blank" rel="noopener" onclick="event.stopPropagation();">Attachment ' + (i+1) + ' &rarr;</a>').join(' ') + '</div>' : ''}
                 </div>`;
             });
 
             if (offset > 0 || more) {
                 html += '<div style="display:flex;gap:0.5rem;margin:0.5rem 0 1rem;">';
-                if (offset > 0) html += `<button class="load-more-btn" style="margin:0;" onclick="loadDetailComments('${esc(did)}', ${Math.max(0, offset - DETAIL_PAGE)})">&larr; Previous ${DETAIL_PAGE}</button>`;
-                if (more) html += `<button class="load-more-btn" style="margin:0;" onclick="loadDetailComments('${esc(did)}', ${offset + DETAIL_PAGE})">Next ${DETAIL_PAGE} &rarr;</button>`;
+                if (offset > 0) html += `<button class="load-more-btn" style="margin:0;" onclick="loadDetailComments('${jsAttr(did)}', ${Math.max(0, offset - DETAIL_PAGE)})">&larr; Previous ${DETAIL_PAGE}</button>`;
+                if (more) html += `<button class="load-more-btn" style="margin:0;" onclick="loadDetailComments('${jsAttr(did)}', ${offset + DETAIL_PAGE})">Next ${DETAIL_PAGE} &rarr;</button>`;
                 html += '</div>';
             }
 
             container.innerHTML = html;
             if (offset > 0) container.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        };
+        }
 
         // --- Single-comment view (citable: ?comment=<id>) ---
         // Full text + all attachments + docket context. The organization link is a
@@ -2217,7 +2165,9 @@
                         `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='comment_org_entities'`
                     )) === 1;
                 }
-                const T = textShape(await bulkTextAvailable());   // A.6 (§129/§130): either DB state
+                let bulk = false, textFailed = false;
+                try { bulk = await bulkTextOrThrow(); } catch (e) { textFailed = true; }   // the rest of the comment still shows
+                const T = textShape(bulk);   // A.6 (§129/§130): either DB state
                 const S = suppressionShape(await suppressionReasonAvailable());  // §128/§144 marker
                 const coeJoin = coeAvailable ? `
                     LEFT JOIN comment_org_entities coe
@@ -2286,6 +2236,8 @@
                     html += '<div class="section-title">Comment Text</div>';
                     html += `<div class="card-excerpt" style="white-space:pre-wrap;max-height:none;">${escComment(c.comment_text)}</div>`;
                     if (c.text_source) html += `<div class="hint" style="margin-bottom:0.75rem;">Text source: ${esc(c.text_source)}</div>`;
+                } else if (textFailed && !suppReason) {   // a withheld comment has its own line above
+                    html += `<div class="hint" role="alert" style="margin-bottom:0.75rem;">This comment's text couldn't load. Reload the page to try again.</div>`;
                 } else if (!suppReason) {
                     // Only say "no extracted text" when the absence is NOT deliberate. Saying it
                     // over a suppressed row contradicts the marker two lines above and re-creates
@@ -2296,12 +2248,12 @@
                 const attUrls = c.attachment_urls ? JSON.parse(c.attachment_urls) : [];
                 if (attUrls.length > 0) {
                     html += `<div class="section-title">Attachments (${attUrls.length})</div><div style="margin-bottom:1rem;">`;
-                    html += attUrls.map((u, i) => '<div style="margin-bottom:0.3rem;"><a class="source-link" href="' + esc(u) + '" target="_blank" rel="noopener">Attachment ' + (i + 1) + ' &rarr;</a></div>').join('');
+                    html += attUrls.map((u, i) => '<div style="margin-bottom:0.3rem;"><a class="source-link" href="' + esc(safeUrl(u)) + '" target="_blank" rel="noopener">Attachment ' + (i + 1) + ' &rarr;</a></div>').join('');
                     html += '</div>';
                 }
 
                 html += '<div class="section-title">Context</div><div class="card-meta" style="margin-bottom:1rem;">';
-                if (c.docket_id) html += `<a class="source-link" href="#" onclick="event.preventDefault();openDocket('${esc(c.docket_id)}');">Docket ${esc(c.docket_id)} &rarr;</a>`;
+                if (c.docket_id) html += `<a class="source-link" href="#" onclick="event.preventDefault();openDocket('${jsAttr(c.docket_id)}');">Docket ${esc(c.docket_id)} &rarr;</a>`;
                 if (c.agency_id) html += `<span class="meta-item">${esc(c.agency_id)}</span>`;
                 if (c.posted_date) html += `<span class="meta-item">Posted ${esc(c.posted_date)}</span>`;
                 if (c.receive_date && c.receive_date !== c.posted_date) html += `<span class="meta-item">Received ${esc(String(c.receive_date).slice(0, 10))}</span>`;
@@ -2311,7 +2263,7 @@
                 detailContent.innerHTML = html;
 
             } catch (err) {
-                detailHeader.innerHTML = `<p style="color:var(--dawn-rose);padding:1rem;">${esc(err.message)}</p>`;
+                detailHeader.innerHTML = `<p style="color:var(--dawn-rose);padding:1rem;">This comment's text couldn't load. Reload the page to try again.</p>`;
             }
         };
 
@@ -2335,7 +2287,7 @@
             `).join(''));
             const oldBtn = detailContent.querySelector('.load-more-btn');
             if (oldBtn) oldBtn.remove();
-            if (hasMore) detailContent.insertAdjacentHTML('beforeend', `<button class="load-more-btn" onclick="loadMoreDocs('${did}', ${offset + 50})">Load more documents</button>`);
+            if (hasMore) detailContent.insertAdjacentHTML('beforeend', `<button class="load-more-btn" onclick="loadMoreDocs('${jsAttr(did)}', ${offset + 50})">Load more documents</button>`);
         };
 
         function closeDetail() {
@@ -2361,4 +2313,3 @@
     </script>
 </body>
 </html>
-EXIT=0

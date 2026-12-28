@@ -12,9 +12,17 @@ How we handle visitor data (what our servers record, the one cookie, analytics, 
 
 DataDawn is still being built. We're finding and fixing problems in the data as we go, so some of what you see here will change. Our downloads are dated snapshots: a fix reaches only downloads made after it.
 
+## Endpoints for agents
+
+- MCP server (both databases, one server): https://data.datadawn.org/mcp or https://regs.datadawn.org/mcp (Streamable HTTP, for MCP clients; a plain browser request gets HTTP 406).
+- REST API: OpenAPI spec at https://data.datadawn.org/api/openapi.json (990) and https://regs.datadawn.org/api/openapi.json (OpenRegs).
+- Pre-written questions: https://data.datadawn.org/api/questions.json and https://regs.datadawn.org/api/questions.json
+- Whole tables: the weekly downloads (see "Bulk dumps" below), listed at https://dumps.datadawn.org/manifest.json
+- Every SQL result stops at 1,000 rows; for more, use the downloads.
+
 ## Database overview
 
-This database unifies 30+ federal data sources into a single queryable database with 29 GB of data across 50+ tables covering 126 federal agencies. All data is from official government sources and is public domain.
+This database unifies 30+ federal data sources into a single queryable database with 130 tables. Its regulations.gov dockets come from 198 federal agencies and offices. All data is from U.S. government sources and two open registries (GLEIF and congress-legislators). DataDawn claims no copyright in it; the limits on reuse are at https://datadawn.org/terms#licensing.
 
 The JSON API is at `https://regs.datadawn.org/openregs.json`. Append `?sql=QUERY&_shape=objects` to run arbitrary SQL.
 
@@ -26,7 +34,7 @@ Weekly gzipped SQLite snapshots, listed at https://dumps.datadawn.org/manifest.j
 - Artifacts: `openregs.db.gz`, `990data_public.db.gz`, `lobbying.db.gz`, `aphis.db.gz`, `fara.db.gz`, `open_comments.db.gz`
 - Regenerated weekly after the Saturday build
 - Zero-egress Cloudflare R2 hosting — pull the full set without rate concerns
-- Dated archive at `/YYYY-Www/manifest.json` for reproducibility pinning (4-week rolling)
+- Dated archive at `/weekly/YYYY-Www/manifest.json` for reproducibility pinning (4-week rolling)
 - `schema_version` bumps signal breaking changes (column drops/renames, semantic shifts)
 
 For training-data ingestion, batch research, or any workflow that wants the whole corpus, this is the right entry point. Crawling the faceted SQL UI exhaustively materializes facet buckets in memory and is much more expensive on our end — the bulk dump serves the same purpose at a fraction of the cost.
@@ -44,17 +52,17 @@ Dated, column-level changes to the schema. **If a query that used to work now re
 ### 2026-05-22 — Lobbying schema fix (S-C1)
 - **Dropped** `lobbying_activities.income_amount` and `lobbying_activities.expense_amount`. These had replicated filing-level dollar amounts across every activity row, so `SUM()`-ing them over-counted by the number of activity rows per filing (2-3× for many clients). Filing-level dollar amounts now live **only** on `lobbying_filings` (one row per filing).
 - **Dropped** `lobbying_filings.amount_reported` (was a COALESCE of two distinct concepts). Use `lobbying_filings.income_amount` (outside-firm filings report income), `lobbying_filings.expense_amount` (in-house lobbyists report expense), or `COALESCE(income_amount, expense_amount)`.
-- **To aggregate lobbying spend:** join `lobbying_activities` to `lobbying_filings` on `filing_uuid`, sum the filing-level columns, and filter to LD-2 quarterly activity reports with `WHERE filing_type GLOB '[1234Q]*'` (LD-203 contribution reports carry a semantically different income field and would double-count).
+- **To aggregate lobbying spend:** join `lobbying_activities` to `lobbying_filings` on `filing_uuid`, sum the filing-level columns, and filter to LD-2 quarterly activity reports with `WHERE filing_type GLOB '[1234Q]*'`. Quarterly reports began in 2008; before that the same reports were filed twice a year and have filing types starting with M or Y.
 
 ## How to Query
 
 ```
-https://regs.datadawn.org/openregs.json?sql=SELECT+title,publication_date,type+FROM+federal_register+WHERE+title+LIKE+'%artificial+intelligence%'+ORDER+BY+publication_date+DESC+LIMIT+10&_shape=objects
+https://regs.datadawn.org/openregs.json?sql=SELECT+title,publication_date,type+FROM+federal_register+WHERE+title+LIKE+'%25artificial+intelligence%25'+ORDER+BY+publication_date+DESC+LIMIT+10&_shape=objects
 ```
 
 Key parameters:
 - `sql=` — URL-encoded SQL query
-- `_shape=objects` — returns JSON array of objects
+- `_shape=objects` — returns a JSON object; its `rows` key holds the results as an array of objects
 - Maximum 1000 rows per query
 
 ## Core Tables
@@ -65,24 +73,24 @@ Federal Register documents (1994–present). Rules, proposed rules, notices, pre
 
 Key columns: `document_number` (PK), `title`, `type` (Rule/Proposed Rule/Notice/Presidential Document), `abstract`, `publication_date`, `agency_names`, `html_url`, `pdf_url`
 
-### dockets (279K rows)
+### dockets (283K rows)
 Regulations.gov dockets.
 
 Key columns: `id` (PK, e.g. "EPA-HQ-OAR-2021-0208"), `agency_id`, `title`, `docket_type` (Rulemaking/Nonrulemaking)
 
-### documents (1.7M rows)
+### documents (1.9M rows)
 Regulations.gov documents (rules, proposed rules, notices, supporting materials).
 
 Key columns: `id` (PK), `agency_id`, `docket_id`, `title`, `document_type`, `posted_date`, `comment_start_date`, `comment_end_date`, `fr_doc_num`
 
 ⚠ `comment_end_date` and `comment_start_date` are FULL UTC INSTANTS, not dates, despite the names: `'2026-08-29T03:59:59Z'` is **11:59:59 PM Eastern on 2026-08-28**. The UTC calendar date is ONE DAY LATER than the official ET deadline for every end-of-day close, which is all of them (444,689 of 444,690 rows measured). Convert to America/New_York before presenting a deadline, and compare with `julianday(comment_end_date) > julianday('now')` — a plain `> datetime('now')` is a TEXT comparison between two different formats and keeps already-closed dockets matching for up to ~20 hours.
 
-### comments (26.3M rows)
+### comments (26.4M rows)
 Public comments from regulations.gov.
 
 Key columns: `id` (PK), `agency_id`, `docket_id`, `title`, `submitter_name`, `submitter_type`, `posted_date`
 
-### legislation (382K rows)
+### legislation (383K rows)
 Congressional bills (Congresses 93–119).
 
 Key columns: `bill_id` (PK, e.g. "118-hr-3684"), `congress`, `bill_type`, `bill_number`, `title`, `policy_area`, `sponsor_bioguide_id`, `summary_text`
@@ -94,29 +102,29 @@ Key columns: `bioguide_id` (PK), `full_name`, `party`, `state`, `chamber`, `is_c
 
 `bioguide_id` is the universal key linking to: stock_trades, legislation (sponsor), crec_speakers, member_votes, committee_memberships, lobbying
 
-### stock_trades (72K rows)
+### stock_trades (75K rows)
 Congressional stock trading disclosures (PTR transactions).
 
 Key columns: `bioguide_id`, `member_name`, `chamber`, `transaction_date`, `ticker`, `asset_description`, `transaction_type` (Purchase/Sale/etc.), `amount_range`
 
-### congressional_record (899K rows)
+### congressional_record (902K rows)
 Floor proceedings from Congressional Record (1994–present).
 
 Key columns: `granule_id` (PK), `date`, `congress`, `chamber`, `title`, `full_text`
 
 ### lobbying_filings (2.0M rows)
-Lobbying disclosure filings (1999–2026). Filing types: LD-1 (registration), LD-2 (quarterly activity, "lobbying spending"), LD-203 (semi-annual contribution reports).
+Lobbying disclosure filings (1999–2026). Filing types: LD-1 (registration) and LD-2 (activity reports, "lobbying spending": twice a year through 2007, quarterly since 2008). LD-203 contribution reports are in `lobbying_contributions` and `lobbying_no_contribution_reports`.
 
 Key columns: `filing_uuid` (PK), `filing_type`, `registrant_name`, `client_name`, `income_amount`, `expense_amount`, `filing_year`, `filing_period`
 
 **Schema change 2026-05-22 (S-C1 fix):** Previously, `lobbying_activities.income_amount` carried filing-level data replicated across activity rows, inflating SUMs by activity-count. That column was removed. Use `lobbying_filings.income_amount` instead — it's canonical, one row per filing. The deprecated `lobbying_filings.amount_reported` was also removed; switch to `income_amount`, `expense_amount`, or `COALESCE(income_amount, expense_amount)`.
 
-**"Lobbying spending" aggregations** should filter to LD-2 quarterly activity reports: `WHERE filing_type GLOB '[1234Q]*'`. LD-203 contribution reports include their own income field that semantically isn't client-to-firm lobbying payment, and including LD-203 in aggregates double-counts for some clients. To include LD-203 in a custom query, remove the filter.
+**"Lobbying spending" aggregations** should filter to LD-2 quarterly activity reports: `WHERE filing_type GLOB '[1234Q]*'`. DataDawn's own totals do the same. Quarterly reports began in 2008; before that the same reports were filed twice a year (`filing_type GLOB '[MY]*'`), and those aren't in our totals.
 
 `lobbying_activities` joins to `lobbying_filings` by `filing_uuid` and carries per-activity attributes (issue_code, specific_issues, government_entities). It does NOT carry income_amount/expense_amount — those are filing-level.
 
-### spending_awards (1.1M rows)
-Federal spending from USAspending.gov. 20 agencies, FY2017-2026.
+### spending_awards (3.2M rows)
+Federal spending from USAspending.gov. 15 agencies, FY2017-2027.
 
 Key columns: `award_id`, `agency`, `award_category` (grants/contracts), `recipient_name`, `award_amount`, `description`, `fiscal_year`
 
@@ -136,7 +144,7 @@ Congressional voting records.
 ### fec_contributions (4.5M rows)
 FEC campaign contributions to candidates from committees.
 
-### hearings (50K rows)
+### hearings (51K rows)
 Committee hearing transcripts from GovInfo. `source_status` is empty while govinfo.gov lists a hearing; otherwise "No longer posted on govinfo.gov" or "No longer posted on govinfo.gov; DataDawn matched it to <ID>".
 
 ### nominations (41K rows)
@@ -149,7 +157,7 @@ FARA foreign agent registrations.
 Congressional Research Service reports.
 
 ### gao_reports (74K rows)
-GAO reports (1994–2008).
+GAO reports (1922–present).
 
 ## Full-Text Search
 
@@ -215,7 +223,7 @@ ORDER BY congress DESC LIMIT 20
 - `committee-trades.html` — Committee members' stock trades
 - `lobbied-bills.html` — Bills ranked by lobbying activity
 - `revolving-door.html` — Former members who became lobbyists
-- `fara-hearings.html` — Foreign agents at hearings
+- `fara-hearings.html` — Organizations whose name is both in the foreign-agent register and on a hearing's witness list; most of these hearings took place before or after the registration, so compare the dates
 - `commenter-lobby.html` — Orgs that comment on rules AND lobby
 
 ## Member Detail Pages

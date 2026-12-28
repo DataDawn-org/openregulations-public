@@ -18,7 +18,7 @@ from pathlib import Path
 import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from lib.aura_client import RAW_DIR
+from lib.aura_client import RAW_DIR, guarded_session
 
 logging.basicConfig(
     level=logging.INFO,
@@ -33,6 +33,19 @@ LICENSEE_URLS = {
 }
 
 OUTPUT_DIR = RAW_DIR / "licensees"
+# The declared agent: decisions_log §419 A1's string (the owner's 166), on every outside fetch (owner queue 1721; relay
+# datadawn green #28). A source that refuses it stops the fetch and goes to the agency through the owner, never back to
+# an old or browser string (§419's term; §1050).
+USER_AGENT = "Mozilla/5.0 (compatible; DataDawn/1.0; +https://datadawn.org)"
+
+
+def make_session() -> requests.Session:
+    """The session every download here uses: it sends USER_AGENT (owner queue 1721), under the refusal stop and the
+    5xx bound (lib/aura_client.py; the chat's call, relay datadawn green #23 item 2, #24 item 3). A refusal ends this
+    step (exit 77, the marker written); too many requests in a row ending "source unavailable" end it (exit 75)."""
+    session = guarded_session()
+    assert session.headers["User-Agent"] == USER_AGENT
+    return session
 
 
 def download_file(url: str, dest: Path, session: requests.Session) -> bool:
@@ -158,8 +171,7 @@ def parse_pdf_with_pdfplumber(filepath: Path) -> list[dict]:
 
 def main():
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    session = requests.Session()
-    session.headers["User-Agent"] = "openregs-aphis-extractor/1.0 (public interest research)"
+    session = make_session()
 
     downloaded_files = {}
 
